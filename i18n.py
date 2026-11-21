@@ -354,6 +354,9 @@ TRANSLATIONS = {
     # --- Логи ---
     "label_server_logs": _map("label_server_logs", "Логи сервера", "Server logs"),
     "btn_copy": _map("btn_copy", "Копировать", "Copy"),
+    "ctx_cut": _map("ctx_cut", "Вырезать", "Cut"),
+    "ctx_paste": _map("ctx_paste", "Вставить", "Paste"),
+    "ctx_select_all": _map("ctx_select_all", "Выделить всё", "Select all"),
     "btn_clear": _map("btn_clear", "Очистить", "Clear"),
     "btn_save_log": _map("btn_save_log", "Сохранить", "Save"),
 
@@ -440,6 +443,26 @@ TRANSLATIONS = {
         "err_server_not_found",
         "Не найден {exe} после распаковки архива.",
         "{exe} not found after extracting the archive.",
+    ),
+
+    # --- Первый запуск ---
+    "title_first_run": _map("title_first_run", "Первый запуск", "First launch"),
+    "msg_llama_not_installed": _map(
+        "msg_llama_not_installed",
+        "llama.cpp не обнаружен на этом компьютере.\n\n"
+        "Установите его штатными средствами программы: меню «Файл → Установить llama.cpp» "
+        "или кнопка «Скачать llama.cpp» в блоке «Настройки путей».",
+        "llama.cpp was not found on this computer.\n\n"
+        "Install it using the program's built-in tools: File → Install llama.cpp "
+        "or the \"Download llama.cpp\" button in the \"Path settings\" section.",
+    ),
+    "title_no_model": _map("title_no_model", "Модель не выбрана", "No model selected"),
+    "msg_no_model_selected": _map(
+        "msg_no_model_selected",
+        "Модель для работы ещё не определена.\n\n"
+        "Укажите путь к файлу модели (.gguf) в поле «Модель» или скачайте её через меню «Файл → Модели…».",
+        "The model for work has not been selected yet.\n\n"
+        "Set the path to a model file (.gguf) in the \"Model\" field or download one via File → Models….",
     ),
 
     # --- Скачивание/распаковка ---

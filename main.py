@@ -854,7 +854,10 @@ class LlamaServerGUI:
         self.create_menu()
         self.create_widgets()
         self.apply_config_to_form()
+        self.root.bind("<Button-1>", self._terminal_release_focus, add="+")
         self.root.after(150, self._init_paned_sash)
+        if getattr(self, "first_run", False):
+            self.root.after(400, self._check_first_run_setup)
         self.root.after(2500, lambda: self.check_updates(auto=True))
 
     def _init_paned_sash(self):
@@ -1361,6 +1364,7 @@ class LlamaServerGUI:
         return config
 
     def load_config(self, file_path=None):
+        is_default_path = file_path is None
         if file_path is None:
             file_path = get_user_config_path()
 
@@ -1374,6 +1378,10 @@ class LlamaServerGUI:
                         shutil.copy2(legacy_path, file_path)
                     except OSError:
                         pass
+
+        # Конфига нет ни в пользовательском каталоге, ни рядом с exe —
+        # это первый запуск на этом компьютере.
+        self.first_run = is_default_path and not os.path.exists(file_path)
 
         if os.path.exists(file_path):
             try:
@@ -3050,6 +3058,51 @@ class LlamaServerGUI:
                                 user32.AttachThreadInput(our_tid, con_tid, False)
                     except Exception:
                         pass
+        except Exception:
+            pass
+        return None
+
+    def _terminal_release_focus(self, event=None):
+        """Возвращает клавиатурный фокус из встроенной консоли в Tk-виджет.
+
+        Консоль принадлежит другому потоку ввода, поэтому обычный SetFocus
+        из Tk молча не срабатывает. На время переключения объединяем
+        очереди ввода (AttachThreadInput).
+        """
+        widget = getattr(event, "widget", None)
+        if widget is getattr(self, "terminal_host", None):
+            return None
+        if widget is not None:
+            try:
+                widget.focus_set()
+            except (tk.TclError, AttributeError):
+                pass
+        if sys.platform != "win32":
+            return None
+        hwnd = getattr(self, "terminal_hwnd", None)
+        if not hwnd:
+            return None
+        try:
+            target = _hwnd_to_int(widget.winfo_id()) if widget is not None else 0
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            target = 0
+        if not target:
+            return None
+        try:
+            api = _win32_api()
+            user32 = api["user32"]
+            our_tid = int(api["kernel32"].GetCurrentThreadId())
+            con_tid = int(user32.GetWindowThreadProcessId(hwnd, None))
+            attached = bool(
+                con_tid
+                and con_tid != our_tid
+                and user32.AttachThreadInput(our_tid, con_tid, True)
+            )
+            try:
+                user32.SetFocus(target)
+            finally:
+                if attached:
+                    user32.AttachThreadInput(our_tid, con_tid, False)
         except Exception:
             pass
         return None
@@ -4941,6 +4994,27 @@ class LlamaServerGUI:
             self.exe_entry.insert(0, os.path.normpath(file_path))
             self._on_exe_path_changed()
 
+    def _check_first_run_setup(self):
+        """Первый запуск: сообщаем, если llama.cpp не установлен
+        и если модель для работы ещё не выбрана."""
+        if not self._llama_cpp_installed():
+            messagebox.showinfo(
+                self.tr("title_first_run"),
+                self.tr("msg_llama_not_installed"),
+            )
+        model_path = self.model_entry.get().strip() if hasattr(self, "model_entry") else ""
+        if not model_path:
+            messagebox.showwarning(
+                self.tr("title_no_model"),
+                self.tr("msg_no_model_selected"),
+            )
+
+    def _llama_cpp_installed(self):
+        """llama.cpp считается установленным, если путь к llama-server задан
+        и файл существует."""
+        exe_path = self._current_exe_path()
+        return bool(exe_path) and os.path.isfile(exe_path)
+
     def install_llama_cpp(self):
         if self.install_in_progress:
             messagebox.showinfo(self.tr("menu_install_llama"), self.tr("msg_install_already_running"))
@@ -5611,6 +5685,26 @@ class LlamaServerGUI:
         self.hf_search_entry = tk.Entry(search_row, font=("Consolas", 10))
         self.hf_search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 4))
         self.hf_search_entry.bind("<Return>", lambda _e: self._hf_do_search())
+        self.hf_search_menu = tk.Menu(self.hf_search_entry, tearoff=0)
+        self.hf_search_menu.add_command(
+            label=self.tr("ctx_cut"),
+            command=lambda: self.hf_search_entry.event_generate("<<Cut>>"),
+        )
+        self.hf_search_menu.add_command(
+            label=self.tr("btn_copy"),
+            command=lambda: self.hf_search_entry.event_generate("<<Copy>>"),
+        )
+        self.hf_search_menu.add_command(
+            label=self.tr("ctx_paste"),
+            command=lambda: self.hf_search_entry.event_generate("<<Paste>>"),
+        )
+        self.hf_search_menu.add_separator()
+        self.hf_search_menu.add_command(
+            label=self.tr("ctx_select_all"),
+            command=self._hf_search_select_all,
+        )
+        self.hf_search_entry.bind("<Button-3>", self._show_hf_search_menu)
+        self._theme_menus.append(self.hf_search_menu)
         self.hf_search_btn = tk.Button(search_row, text=self.tr("btn_search"),
                                        font=("Arial", 9, "bold"), command=self._hf_do_search)
         self.hf_search_btn.pack(side=tk.LEFT)
@@ -5687,6 +5781,28 @@ class LlamaServerGUI:
         self.hf_progress_label.pack(side=tk.LEFT)
         self.hf_status = tk.Label(parent, text="", font=("Arial", 8), anchor=tk.W)
         self.hf_status.pack(fill=tk.X, pady=(2, 0))
+
+    def _show_hf_search_menu(self, event):
+        """Контекстное меню строки поиска: вставка названия модели мышью."""
+        entry = getattr(self, "hf_search_entry", None)
+        if entry is None:
+            return
+        try:
+            entry.focus_set()
+            entry.icursor(entry.index(f"@{event.x}"))
+        except tk.TclError:
+            pass
+        try:
+            self.hf_search_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.hf_search_menu.grab_release()
+
+    def _hf_search_select_all(self):
+        try:
+            self.hf_search_entry.select_range(0, tk.END)
+            self.hf_search_entry.icursor(tk.END)
+        except (tk.TclError, AttributeError):
+            pass
 
     def _hf_api_json(self, path, timeout=30):
         request = urllib.request.Request(
@@ -6201,8 +6317,8 @@ class LlamaServerGUI:
 
         donate_btn = tk.Button(
             about_window,
-            text="Donate",
-            command=lambda: webbrowser.open("https://pay.heleket.com/wallet/61486d55-7249-4cab-8596-fbd38b3e9047"),
+            text="Help",
+            command=lambda: webbrowser.open("https://llm-server.github.io/"),
         )
         donate_btn.pack(pady=(10, 10))
 
