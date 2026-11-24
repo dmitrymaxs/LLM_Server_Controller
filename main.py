@@ -4894,54 +4894,76 @@ class LlamaServerGUI:
             pass
         self._terminal_ensure()
 
+    def _build_param_cell(self, parent, spec):
+        param = spec["key"]
+        value = self.default_params[param]
+        hint = self.i18n.param_hint(param, spec.get("hint", ""))
+
+        cell = tk.Frame(parent, padx=6, pady=4)
+        tk.Label(cell, text=param, font=("Consolas", 9, "bold"), anchor=tk.W).pack(fill=tk.X)
+
+        if isinstance(value, bool):
+            var = tk.BooleanVar(value=value)
+            chk = tk.Checkbutton(cell, text=self.tr("chk_enable"), variable=var, font=("Arial", 9))
+            chk.pack(anchor=tk.W, pady=(2, 0))
+            self.param_entries[param] = var
+        elif spec.get("choices"):
+            choices = list(spec["choices"])
+            if value not in choices:
+                choices.insert(0, str(value))
+            var = tk.StringVar(value=str(value))
+            combo = ttk.Combobox(
+                cell,
+                textvariable=var,
+                values=choices,
+                state="readonly",
+                width=16,
+                font=("Consolas", 9),
+            )
+            combo.pack(anchor=tk.W, pady=(2, 0))
+            self.param_entries[param] = var
+        else:
+            ent = tk.Entry(cell, width=18, font=("Consolas", 9))
+            ent.insert(0, str(value))
+            ent.pack(anchor=tk.W, pady=(2, 0))
+            self.param_entries[param] = ent
+
+        if hint:
+            tk.Label(cell, text=hint, font=("Arial", 8), fg="#777777", wraplength=210, justify=tk.LEFT).pack(
+                anchor=tk.W, pady=(2, 0),
+            )
+        return cell
+
     def _build_param_group_grid(self, parent, group):
         row, col = 0, 0
-        for spec in group["params"]:
-            param = spec["key"]
-            value = self.default_params[param]
-            hint = self.i18n.param_hint(param, spec.get("hint", ""))
-
-            cell = tk.Frame(parent, padx=6, pady=4)
-            cell.grid(row=row, column=col, sticky=tk.NW)
-
-            tk.Label(cell, text=param, font=("Consolas", 9, "bold"), anchor=tk.W).pack(fill=tk.X)
-
-            if isinstance(value, bool):
-                var = tk.BooleanVar(value=value)
-                chk = tk.Checkbutton(cell, text=self.tr("chk_enable"), variable=var, font=("Arial", 9))
-                chk.pack(anchor=tk.W, pady=(2, 0))
-                self.param_entries[param] = var
-            elif spec.get("choices"):
-                choices = list(spec["choices"])
-                if value not in choices:
-                    choices.insert(0, str(value))
-                var = tk.StringVar(value=str(value))
-                combo = ttk.Combobox(
-                    cell,
-                    textvariable=var,
-                    values=choices,
-                    state="readonly",
-                    width=16,
-                    font=("Consolas", 9),
+        specs = group["params"]
+        index = 0
+        while index < len(specs):
+            spec = specs[index]
+            box_id = spec.get("box")
+            if box_id:
+                # Параметры с одинаковым box_id рисуются в общей рамке друг под другом.
+                box_specs = []
+                while index < len(specs) and specs[index].get("box") == box_id:
+                    box_specs.append(specs[index])
+                    index += 1
+                box = tk.LabelFrame(
+                    parent,
+                    text=" " + self.tr(f"param_box_{box_id}") + " ",
+                    padx=4,
+                    pady=2,
                 )
-                combo.pack(anchor=tk.W, pady=(2, 0))
-                self.param_entries[param] = var
+                box.grid(row=row, column=col, sticky=tk.NW)
+                for box_spec in box_specs:
+                    self._build_param_cell(box, box_spec).pack(fill=tk.X)
+                last_spec = box_specs[-1]
             else:
-                ent = tk.Entry(cell, width=18, font=("Consolas", 9))
-                ent.insert(0, str(value))
-                ent.pack(anchor=tk.W, pady=(2, 0))
-                self.param_entries[param] = ent
-
-            if hint:
-                tk.Label(cell, text=hint, font=("Arial", 8), fg="#777777", wraplength=210, justify=tk.LEFT).pack(
-                    anchor=tk.W, pady=(2, 0),
-                )
+                self._build_param_cell(parent, spec).grid(row=row, column=col, sticky=tk.NW)
+                last_spec = spec
+                index += 1
 
             col += 1
-            if spec.get("row_break_after"):
-                col = 0
-                row += 1
-            elif col >= PARAM_GRID_COLUMNS:
+            if last_spec.get("row_break_after") or col >= PARAM_GRID_COLUMNS:
                 col = 0
                 row += 1
 

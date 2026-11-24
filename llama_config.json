@@ -22,6 +22,7 @@
         "--cache-type-k": "q8_0",
         "--cache-type-v": "q8_0",
         "--load-mode": "none",
+        "--allow-unauthenticated-tools": false,
         "--agent": false,
         "--host": "0.0.0.0",
         "--port": "18080",

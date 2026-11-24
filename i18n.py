@@ -350,6 +350,7 @@ TRANSLATIONS = {
     "frame_params": _map("frame_params", " Параметры запуска ", " Launch parameters "),
     "label_categories": _map("label_categories", "Категории", "Categories"),
     "chk_enable": _map("chk_enable", "Включить", "Enable"),
+    "param_box_agent_tools": _map("param_box_agent_tools", "Агент и инструменты", "Agent & tools"),
 
     # --- Логи ---
     "label_server_logs": _map("label_server_logs", "Логи сервера", "Server logs"),
@@ -697,6 +698,7 @@ PARAM_HINTS = {
     "--cache-type-k":    {"ru": "Формат Key Cache",                "en": "Key Cache format"},
     "--cache-type-v":    {"ru": "Формат Value Cache",              "en": "Value Cache format"},
     "--load-mode":       {"ru": "Режим загрузки модели в память",  "en": "Model load mode"},
+    "--allow-unauthenticated-tools": {"ru": "Разрешить вызов инструментов без аутентификации (только для доверенной сети)", "en": "Allow tool calls without authentication (trusted networks only)"},
     "--agent":           {"ru": "Режим агента WebUI (встроенные инструменты; не включать в недоверенных сетях)", "en": "WebUI agent mode (built-in tools; unsafe on untrusted networks)"},
     "--host":            {"ru": "IP-адрес сервера",                "en": "Server IP address"},
     "--port":            {"ru": "TCP-порт",                        "en": "TCP port"},
@@ -819,6 +821,7 @@ HELP_TEXT_RU = """LLM Server Controller — справка
 Основные:
 --ctx-size — размер контекста; --n-gpu-layers — слои на GPU; -fa — Flash Attention;
 --threads — потоки CPU; --cache-type-k/v — формат KV Cache; --load-mode — режим загрузки модели;
+--allow-unauthenticated-tools — инструменты без API-ключа (только доверенная сеть);
 --agent — режим агента WebUI; --host, --port — сетевые настройки сервера.
 
 Доступные значения параметра --load-mode:
@@ -892,6 +895,7 @@ and logs can be dragged to change the panel heights.
 Main:
 --ctx-size — context size; --n-gpu-layers — GPU layers; -fa — Flash Attention;
 --threads — CPU threads; --cache-type-k/v — KV Cache format; --load-mode — model load mode;
+--allow-unauthenticated-tools — tools without an API key (trusted network only);
 --agent — WebUI agent mode; --host, --port — server network settings.
 
 Available --load-mode values:
