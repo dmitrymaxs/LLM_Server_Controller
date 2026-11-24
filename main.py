@@ -5482,6 +5482,10 @@ class LlamaServerGUI:
         с HuggingFace. Открывается из меню Файл и кнопкой тулбара."""
         try:
             if self._models_alive():
+                try:
+                    self.models_window.deiconify()
+                except tk.TclError:
+                    pass
                 self.models_window.lift()
                 try:
                     self.models_window.focus_set()
@@ -5494,7 +5498,8 @@ class LlamaServerGUI:
         window = tk.Toplevel(self.root)
         window.title(self.tr("title_models"))
         window.geometry("980x700")
-        window.transient(self.root)
+        # Обычный Toplevel (не transient): кнопка «Свернуть» должна
+        # отправлять окно в панель задач, откуда его можно вернуть.
         self.models_window = window
         self.models_local_files = []
         self.hf_models = []
@@ -5528,6 +5533,8 @@ class LlamaServerGUI:
         bottom = tk.Frame(window)
         bottom.pack(fill=tk.X, padx=10, pady=(0, 10))
         tk.Button(bottom, text=self.tr("btn_close"), command=self._close_models_browser).pack(side=tk.RIGHT)
+        tk.Button(bottom, text=self.tr("btn_minimize"),
+                  command=self._minimize_models_browser).pack(side=tk.RIGHT, padx=(0, 6))
 
         window.protocol("WM_DELETE_WINDOW", self._close_models_browser)
         self._refresh_local_models()
@@ -5543,6 +5550,15 @@ class LlamaServerGUI:
         try:
             if window is not None and window.winfo_exists():
                 window.destroy()
+        except tk.TclError:
+            pass
+
+    def _minimize_models_browser(self):
+        """Сворачивает окно «Модели» в панель задач."""
+        window = getattr(self, "models_window", None)
+        try:
+            if window is not None and window.winfo_exists():
+                window.iconify()
         except tk.TclError:
             pass
 

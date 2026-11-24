@@ -370,6 +370,7 @@ TRANSLATIONS = {
     "msg_recommended_suffix": _map("msg_recommended_suffix", " — Рекомендуется", " — Recommended"),
     "msg_exit": _map("msg_exit", "Выход", "Exit"),
     "btn_ok": _map("btn_ok", "OK", "OK"),
+    "btn_minimize": _map("btn_minimize", "Свернуть", "Minimize"),
     "btn_close": _map("btn_close", "Закрыть", "Close"),
     "btn_cancel": _map("btn_cancel", "Отмена", "Cancel"),
     "btn_install_confirm": _map("btn_install_confirm", "Установить", "Install"),
