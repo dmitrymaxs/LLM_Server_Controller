@@ -662,6 +662,7 @@ TRANSLATIONS = {
 
     # --- Чат (правая панель) ---
     "chat_title": _map("chat_title", " Чат ", " Chat "),
+    "chat_new_session": _map("chat_new_session", "Новый чат", "New chat"),
     "chat_session": _map("chat_session", "Сессия:", "Session:"),
     "chat_new": _map("chat_new", "Новый", "New"),
     "chat_delete": _map("chat_delete", "Удалить", "Delete"),
@@ -693,6 +694,25 @@ TRANSLATIONS = {
     "chat_mcp_error": _map("chat_mcp_error", "MCP ошибка: {error}", "MCP error: {error}"),
     "chat_session_deleted": _map("chat_session_deleted", "Сессия удалена.", "Session deleted."),
     "chat_agent_hint": _map("chat_agent_hint", "Агент: модель может вызывать локальные инструменты (чтение файлов) и MCP.", "Agent: model can call local tools (file reading) and MCP."),
+    "chat_you": _map("chat_you", "Вы", "You"),
+    "chat_assistant": _map("chat_assistant", "Ассистент", "Assistant"),
+    "chat_speed": _map("chat_speed", "Скорость: {tps:.1f} ток/с", "Speed: {tps:.1f} tokens/s"),
+    "chat_agent_off": _map("chat_agent_off", "Режим агента выключен", "Agent mode is off"),
+    "chat_stopping": _map("chat_stopping", "Останавливаю…", "Stopping…"),
+    "chat_cancelled": _map("chat_cancelled", "Ответ остановлен", "Response stopped"),
+    "chat_tool_approval": _map("chat_tool_approval", "Подтверждение вызова инструмента", "Confirm tool call"),
+    "chat_tool_approval_body": _map("chat_tool_approval_body", "Сервер: {server}\nИнструмент: {name}\nОписание: {description}\n\nАргументы:\n{arguments}\n\nРазрешить этот вызов?", "Server: {server}\nTool: {name}\nDescription: {description}\n\nArguments:\n{arguments}\n\nAllow this call?"),
+    "chat_tool_denied": _map("chat_tool_denied", "Пользователь не разрешил вызов инструмента.", "The user denied this tool call."),
+    "chat_tool_unknown": _map("chat_tool_unknown", "Модель запросила неизвестный инструмент.", "The model requested an unknown tool."),
+    "chat_tool_failed": _map("chat_tool_failed", "Ошибка инструмента: {error}", "Tool error: {error}"),
+    "chat_invalid_arguments": _map("chat_invalid_arguments", "Аргументы инструмента должны быть JSON-объектом.", "Tool arguments must be a JSON object."),
+    "chat_delete_confirm": _map("chat_delete_confirm", "Удалить выбранный чат и его историю?", "Delete this chat and its history?"),
+    "chat_text_files": _map("chat_text_files", "Текстовые файлы", "Text files"),
+    "chat_file_attached": _map("chat_file_attached", "Прикреплён файл: {name}", "Attached file: {name}"),
+    "chat_mcp_status": _map("chat_mcp_status", "Состояние", "Status"),
+    "chat_mcp_required": _map("chat_mcp_required", "Укажите имя и команду запуска MCP-сервера.", "Enter an MCP server name and launch command."),
+    "chat_mcp_duplicate": _map("chat_mcp_duplicate", "Сервер с таким именем уже существует.", "A server with this name already exists."),
+    "chat_mcp_connecting": _map("chat_mcp_connecting", "Подключение…", "Connecting…"),
 }
 
 

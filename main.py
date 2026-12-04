@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import queue
 import time
 import ctypes
 import tkinter as tk
@@ -17,6 +18,9 @@ import webbrowser
 import zipfile
 import tarfile
 import memory_estimator
+import chat_backend
+import chat_store
+import mcp_manager
 
 if sys.platform == "win32":
     from ctypes import wintypes
@@ -823,6 +827,27 @@ class LlamaServerGUI:
         except (tk.TclError, TypeError, ValueError):
             self._terminal_root_hwnd = None
         self.terminal_visible_var = tk.BooleanVar(value=bool(self.config.get("terminal_visible", False)))
+        self.chat_visible_var = tk.BooleanVar(value=bool(self.config.get("chat_visible", False)))
+        self.chat_agent_var = tk.BooleanVar(value=True)
+        self.chat_sessions = []
+        self.chat_session = None
+        self.chat_active = False
+        self.chat_stop_event = None
+        self.chat_events = queue.Queue()
+        self.chat_poll_job = None
+        self.chat_input_file = None
+        self.chat_attached_text = ""
+        self.chat_config_dir = get_user_config_dir()
+        self.chat_mcp_manager = mcp_manager.MCPManager()
+        self.chat_mcp_servers = mcp_manager.load_mcp_servers(self.chat_config_dir)
+        self.chat_mcp_dialog = None
+        self.chat_message_text = None
+        self.chat_input_text = None
+        self.chat_session_combo = None
+        self.chat_send_button = None
+        self.chat_stop_button = None
+        self.chat_status_label = None
+        self.chat_frame = None
         self._terminal_watchdog_job = None
         self._terminal_resize_job = None
         self._terminal_spawn_failures = 0
@@ -872,9 +897,9 @@ class LlamaServerGUI:
                     self.main_paned.sash_place(0, 0, int(height * 0.45))
             except tk.TclError:
                 pass
-        if self.center_paned is not None and self.terminal_frame is not None:
+        if self.center_paned is not None and (self.terminal_frame is not None or self.chat_frame is not None):
             try:
-                if self.terminal_visible_var.get():
+                if self.terminal_visible_var.get() or self.chat_visible_var.get():
                     width = self.center_paned.winfo_width()
                     if width > 400:
                         self.center_paned.sash_place(0, int(width * 0.68), 0)
@@ -1018,6 +1043,10 @@ class LlamaServerGUI:
         view_menu.add_checkbutton(
             label=self.tr("menu_terminal"), variable=self.terminal_visible_var,
             command=self.toggle_terminal,
+        )
+        view_menu.add_checkbutton(
+            label=self.tr("chat_title"), variable=self.chat_visible_var,
+            command=self.toggle_chat,
         )
 
         self.file_menu = file_menu
@@ -1303,6 +1332,7 @@ class LlamaServerGUI:
             "custom_args": "",
             "theme": THEME_LIGHT,
             "terminal_visible": False,
+            "chat_visible": False,
             "models_dir": "",
             "cli_path": "",
             "cli_custom_args": "",
@@ -1352,6 +1382,7 @@ class LlamaServerGUI:
 
         config["open_browser_on_load"] = bool(loaded_config.get("open_browser_on_load", config["open_browser_on_load"]))
         config["terminal_visible"] = bool(loaded_config.get("terminal_visible", config.get("terminal_visible", False)))
+        config["chat_visible"] = bool(loaded_config.get("chat_visible", config.get("chat_visible", False)))
         config["models_dir"] = str(loaded_config.get("models_dir", config.get("models_dir", "")) or "")
         loaded_theme = loaded_config.get("theme", "")
         if loaded_theme in THEME_NAMES:
@@ -1455,6 +1486,7 @@ class LlamaServerGUI:
             "custom_args": self.custom_args_entry.get().strip() if hasattr(self, "custom_args_entry") else self.config.get("custom_args", ""),
             "theme": self.theme_var.get() if hasattr(self, "theme_var") else self.config.get("theme", THEME_LIGHT),
             "terminal_visible": self.terminal_visible_var.get() if hasattr(self, "terminal_visible_var") else self.config.get("terminal_visible", False),
+            "chat_visible": self.chat_visible_var.get() if hasattr(self, "chat_visible_var") else self.config.get("chat_visible", False),
             "models_dir": getattr(self, "models_dir", "") or "",
             "cli_path": os.path.normpath(str(self.config.get("cli_path", "") or "")) if str(self.config.get("cli_path", "") or "") else "",
             "cli_custom_args": str(self.config.get("cli_custom_args", "") or ""),
@@ -2259,8 +2291,10 @@ class LlamaServerGUI:
         # rebuild отдельно: см. rebuild_ui/_terminal_shutdown).
         try:
             snapshot["terminal_visible"] = bool(self.terminal_visible_var.get())
+            snapshot["chat_visible"] = bool(self.chat_visible_var.get())
         except (tk.TclError, AttributeError):
             snapshot["terminal_visible"] = False
+            snapshot["chat_visible"] = False
         return snapshot
 
     def _restore_form_snapshot(self, snapshot):
@@ -2344,6 +2378,10 @@ class LlamaServerGUI:
             pass
         self.create_widgets()
         self._restore_form_snapshot(snapshot)
+        try:
+            self.chat_visible_var.set(bool(snapshot.get("chat_visible", False)))
+        except tk.TclError:
+            pass
         self._schedule_memory_estimate()
         self.root.after(150, self._init_paned_sash)
 
@@ -2383,9 +2421,13 @@ class LlamaServerGUI:
                 widget.insert(0, str(value))
 
         try:
-            visible = bool(self.config.get("terminal_visible", False))
-            self.terminal_visible_var.set(visible)
-            if visible:
+            chat_visible = bool(self.config.get("chat_visible", False))
+            terminal_visible = bool(self.config.get("terminal_visible", False)) and not chat_visible
+            self.chat_visible_var.set(chat_visible)
+            self.terminal_visible_var.set(terminal_visible)
+            if chat_visible:
+                self.show_chat(save=False)
+            elif terminal_visible:
                 self.show_terminal(save=False)
             else:
                 self.hide_terminal(save=False)
@@ -2627,6 +2669,7 @@ class LlamaServerGUI:
         self.log_area.bind("<Double-Button-1>", self.show_log_context_menu)
 
         self._build_terminal_panel()
+        self._build_chat_panel()
 
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -2691,6 +2734,97 @@ class LlamaServerGUI:
             self.root.after(150, self._init_paned_sash)
             self.root.after(250, self._terminal_ensure)
 
+    def _build_chat_panel(self):
+        """Build the local OpenAI-compatible chat and optional MCP agent UI."""
+        self.chat_frame = tk.LabelFrame(self.center_paned, text=self.tr("chat_title"), padx=6, pady=4)
+        header = tk.Frame(self.chat_frame)
+        header.pack(fill=tk.X, pady=(0, 4))
+        tk.Button(header, text=self.tr("chat_new"), command=self._chat_new_session).pack(side=tk.LEFT, padx=(0, 3))
+        self.chat_session_combo = ttk.Combobox(header, state="readonly", width=22)
+        self.chat_session_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
+        self.chat_session_combo.bind("<<ComboboxSelected>>", self._chat_session_selected)
+        tk.Button(header, text=self.tr("chat_delete"), command=self._chat_delete_session).pack(side=tk.LEFT, padx=3)
+        tk.Button(header, text=self.tr("chat_mcp"), command=self._chat_open_mcp_dialog).pack(side=tk.LEFT, padx=3)
+
+        mode_row = tk.Frame(self.chat_frame)
+        mode_row.pack(fill=tk.X, pady=(0, 4))
+        tk.Checkbutton(mode_row, text=self.tr("chat_agent_mode"), variable=self.chat_agent_var,
+                       command=self._chat_update_status).pack(side=tk.LEFT)
+        self.chat_status_label = tk.Label(mode_row, text="", anchor=tk.W, font=("Arial", 8))
+        self.chat_status_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+
+        transcript_frame = tk.Frame(self.chat_frame)
+        transcript_frame.pack(fill=tk.BOTH, expand=True)
+        self.chat_message_text = tk.Text(transcript_frame, wrap=tk.WORD, state=tk.DISABLED,
+                                         padx=7, pady=6, font=("Segoe UI", 9), undo=False)
+        transcript_scroll = ttk.Scrollbar(transcript_frame, orient=tk.VERTICAL,
+                                          command=self.chat_message_text.yview)
+        self.chat_message_text.configure(yscrollcommand=transcript_scroll.set)
+        transcript_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.chat_message_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        input_frame = tk.Frame(self.chat_frame)
+        input_frame.pack(fill=tk.X, pady=(5, 0))
+        tk.Label(input_frame, text=self.tr("chat_input_hint"), anchor=tk.W,
+                 font=("Arial", 8)).pack(fill=tk.X, padx=2, pady=(0, 2))
+        self.chat_input_text = tk.Text(input_frame, height=4, wrap=tk.WORD,
+                                       font=("Segoe UI", 9), padx=5, pady=4)
+        self.chat_input_text.pack(fill=tk.X, expand=True)
+        self.chat_input_text.bind("<Return>", self._chat_input_return)
+        self.chat_input_text.bind("<Control-Return>", lambda _e: (self._chat_send(), "break")[1])
+        buttons = tk.Frame(self.chat_frame)
+        buttons.pack(fill=tk.X, pady=(4, 0))
+        tk.Button(buttons, text=self.tr("chat_attach"), command=self._chat_attach_file).pack(side=tk.LEFT)
+        self.chat_send_button = self._modern_button(buttons, text=self.tr("chat_send"), kind="primary",
+                                                    command=self._chat_send)
+        self.chat_send_button.pack(side=tk.RIGHT, padx=(4, 0))
+        self.chat_stop_button = self._modern_button(buttons, text=self.tr("chat_stop"), kind="danger",
+                                                    state=tk.DISABLED, command=self._chat_stop)
+        self.chat_stop_button.pack(side=tk.RIGHT)
+        self._chat_load_sessions()
+        self._chat_update_status()
+        self._chat_render_session()
+        if self.chat_visible_var.get():
+            self.center_paned.add(self.chat_frame, minsize=320, stretch="always")
+
+    def toggle_chat(self):
+        if self.chat_visible_var.get():
+            self.show_chat(save=True)
+        else:
+            self.hide_chat(save=True)
+
+    def show_chat(self, save=False):
+        self.chat_visible_var.set(True)
+        self.terminal_visible_var.set(False)
+        self.hide_terminal(save=False)
+        if self.chat_frame is not None and self.center_paned is not None:
+            try:
+                if str(self.chat_frame) not in list(self.center_paned.panes()):
+                    self.center_paned.add(self.chat_frame, minsize=320, stretch="always")
+            except tk.TclError:
+                pass
+            self.root.after(150, self._init_paned_sash)
+        self._chat_load_sessions()
+        self._chat_update_status()
+        if save:
+            try:
+                self.save_config()
+            except OSError:
+                pass
+
+    def hide_chat(self, save=False):
+        self.chat_visible_var.set(False)
+        if self.chat_frame is not None and self.center_paned is not None:
+            try:
+                self.center_paned.forget(self.chat_frame)
+            except tk.TclError:
+                pass
+        if save:
+            try:
+                self.save_config()
+            except OSError:
+                pass
+
     def toggle_terminal(self):
         """Показывает/скрывает терминал из меню Вид -> Терминал."""
         try:
@@ -2703,6 +2837,8 @@ class LlamaServerGUI:
             self.hide_terminal(save=True)
 
     def show_terminal(self, save=False):
+        if self.chat_visible_var.get():
+            self.hide_chat(save=False)
         try:
             self.terminal_visible_var.set(True)
         except (tk.TclError, AttributeError):
@@ -2741,6 +2877,450 @@ class LlamaServerGUI:
                 self.save_config()
             except OSError:
                 pass
+
+    def _chat_load_sessions(self):
+        if not hasattr(self, "chat_session_combo") or self.chat_session_combo is None:
+            return
+        self.chat_sessions = chat_store.list_sessions(self.chat_config_dir)
+        current_id = self.chat_session.get("id") if self.chat_session else None
+        if current_id:
+            try:
+                self.chat_session = chat_store.load_session(self.chat_config_dir, current_id)
+            except (OSError, ValueError, json.JSONDecodeError):
+                self.chat_session = None
+        if self.chat_session is None:
+            if self.chat_sessions:
+                try:
+                    self.chat_session = chat_store.load_session(self.chat_config_dir, self.chat_sessions[0]["id"])
+                except (OSError, ValueError, json.JSONDecodeError):
+                    self.chat_session = chat_store.new_session(self.tr("chat_new_session"))
+            else:
+                self.chat_session = chat_store.new_session(self.tr("chat_new_session"))
+        self._chat_session_ids = [item["id"] for item in self.chat_sessions]
+        self.chat_session_combo.configure(values=[item["title"] for item in self.chat_sessions])
+        if current_id in self._chat_session_ids:
+            self.chat_session_combo.current(self._chat_session_ids.index(current_id))
+        elif self.chat_session and self.chat_session["id"] in self._chat_session_ids:
+            self.chat_session_combo.current(self._chat_session_ids.index(self.chat_session["id"]))
+
+    def _chat_session_selected(self, _event=None):
+        if self.chat_active or self.chat_session_combo is None:
+            return
+        index = self.chat_session_combo.current()
+        ids = getattr(self, "_chat_session_ids", [])
+        if 0 <= index < len(ids):
+            try:
+                self.chat_session = chat_store.load_session(self.chat_config_dir, ids[index])
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                messagebox.showerror(self.tr("msg_error"), str(exc), parent=self.root)
+                return
+            self._chat_render_session()
+
+    def _chat_new_session(self):
+        if self.chat_active:
+            return
+        self.chat_session = chat_store.new_session(self.tr("chat_new_session"))
+        chat_store.save_session(self.chat_config_dir, self.chat_session)
+        self._chat_load_sessions()
+        self._chat_render_session()
+
+    def _chat_delete_session(self):
+        if self.chat_active or not self.chat_session:
+            return
+        if not messagebox.askyesno(self.tr("msg_confirm"), self.tr("chat_delete_confirm"), parent=self.root):
+            return
+        chat_store.delete_session(self.chat_config_dir, self.chat_session["id"])
+        self.chat_session = None
+        self._chat_load_sessions()
+        self._chat_render_session()
+
+    def _chat_render_session(self):
+        widget = self.chat_message_text
+        if widget is None:
+            return
+        widget.configure(state=tk.NORMAL)
+        widget.delete("1.0", tk.END)
+        for message in (self.chat_session or {}).get("messages", []):
+            if not isinstance(message, dict):
+                continue
+            role = message.get("role")
+            content = message.get("content")
+            if role == "user" and content:
+                widget.insert(tk.END, self.tr("chat_you") + ":\n", "user")
+                widget.insert(tk.END, str(content).strip() + "\n\n")
+            elif role == "assistant" and content:
+                widget.insert(tk.END, self.tr("chat_assistant") + ":\n", "assistant")
+                widget.insert(tk.END, str(content).strip() + "\n")
+                tps = message.get("chat_generation_tps")
+                if isinstance(tps, (int, float)) and tps > 0:
+                    widget.insert(tk.END, self.tr("chat_speed", tps=tps) + "\n", "muted")
+                widget.insert(tk.END, "\n")
+            elif role == "tool" and content:
+                widget.insert(tk.END, self.tr("chat_tool_result", name=message.get("name", "tool"),
+                                              preview=str(content).strip()[:240]) + "\n\n", "tool")
+        pal = self._current_palette()
+        widget.tag_configure("user", foreground=pal["accent"], font=("Segoe UI", 9, "bold"))
+        widget.tag_configure("assistant", foreground=pal["success"], font=("Segoe UI", 9, "bold"))
+        widget.tag_configure("tool", foreground=pal["muted_fg"])
+        widget.tag_configure("muted", foreground=pal["muted_fg"], font=("Segoe UI", 8))
+        widget.configure(state=tk.DISABLED)
+        widget.see(tk.END)
+
+    def _chat_append_live(self, text, tag=None):
+        widget = self.chat_message_text
+        if widget is None:
+            return
+        widget.configure(state=tk.NORMAL)
+        widget.insert(tk.END, text, tag or ())
+        widget.configure(state=tk.DISABLED)
+        widget.see(tk.END)
+
+    def _chat_input_return(self, event):
+        if event.state & 0x0001:
+            return None
+        self._chat_send()
+        return "break"
+
+    def _chat_attach_file(self):
+        path = filedialog.askopenfilename(parent=self.root,
+                                          filetypes=[(self.tr("chat_text_files"), "*.txt *.md *.py *.json *.log *.csv *.yaml *.yml *.toml"),
+                                                     (self.tr("ft_all_files"), "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read(200 * 1024 + 1)
+            if len(data) > 200 * 1024:
+                messagebox.showwarning(self.tr("msg_attention"), self.tr("chat_attach_too_big", name=os.path.basename(path)), parent=self.root)
+                return
+            text = data.decode("utf-8", errors="replace")
+        except OSError as exc:
+            messagebox.showerror(self.tr("msg_error"), str(exc), parent=self.root)
+            return
+        self.chat_attached_text = f"\n\n--- {os.path.basename(path)} ---\n{text}\n--- end file ---"
+        self._chat_set_status(self.tr("chat_file_attached", name=os.path.basename(path)))
+
+    def _chat_send(self):
+        if self.chat_active or self.chat_input_text is None:
+            return
+        if not self.is_running or not self.server_ready:
+            messagebox.showinfo(self.tr("msg_attention"), self.tr("chat_needs_server"), parent=self.root)
+            return
+        text = self.chat_input_text.get("1.0", "end-1c").strip()
+        if not text and not self.chat_attached_text:
+            return
+        content = text + self.chat_attached_text
+        self.chat_attached_text = ""
+        self.chat_input_text.delete("1.0", tk.END)
+        if not self.chat_session:
+            self._chat_new_session()
+        user_message = {"role": "user", "content": content}
+        self.chat_session.setdefault("messages", []).append(user_message)
+        chat_store.save_session(self.chat_config_dir, self.chat_session)
+        self._chat_load_sessions()
+        self._chat_append_live(self.tr("chat_you") + ":\n", "user")
+        self._chat_append_live(content.strip() + "\n\n")
+        self._chat_append_live(self.tr("chat_assistant") + ":\n", "assistant")
+        self.chat_active = True
+        self.chat_stop_event = threading.Event()
+        self.chat_send_button.configure(state=tk.DISABLED)
+        self.chat_stop_button.configure(state=tk.NORMAL)
+        self.chat_session_combo.configure(state="disabled")
+        self._chat_set_status(self.tr("chat_thinking"))
+        messages = json.loads(json.dumps(self.chat_session["messages"], ensure_ascii=False))
+        session_id = self.chat_session["id"]
+        server_url = self.get_server_url()
+        api_key = self.get_param_value("--api-key") or ""
+        threading.Thread(target=self._chat_worker,
+                         args=(session_id, messages, self.chat_agent_var.get(), self.chat_stop_event,
+                               server_url, api_key), daemon=True).start()
+        self._chat_poll_events()
+
+    def _chat_worker(self, session_id, messages, agent_enabled, stop_event, server_url, api_key):
+        tools = self.chat_mcp_manager.all_tools() if agent_enabled else []
+        tool_map = {tool.qualified_name: tool for tool in tools}
+        try:
+            for _turn in range(8):
+                if stop_event.is_set():
+                    break
+                api_messages = [
+                    {key: value for key, value in message.items()
+                     if key not in ("chat_generation_tps", "chat_generation_tokens")}
+                    for message in messages
+                ]
+                response = chat_backend.chat_completion_stream(
+                    server_url, api_messages,
+                    on_token=lambda token: self.chat_events.put(("token", token)),
+                    api_key=api_key,
+                    tools=[tool.to_openai_tool() for tool in tools] if tools else None,
+                    stop_event=stop_event,
+                )
+                was_cancelled = bool(response.pop("cancelled", False))
+                tps = response.pop("generation_tps", None)
+                token_count = response.pop("generation_tokens", None)
+                if isinstance(tps, (int, float)) and tps > 0:
+                    response["chat_generation_tps"] = tps
+                if isinstance(token_count, int) and token_count > 0:
+                    response["chat_generation_tokens"] = token_count
+                messages.append(response)
+                calls = response.get("tool_calls") or []
+                if was_cancelled or stop_event.is_set() or not calls:
+                    break
+                for call in calls:
+                    if stop_event.is_set():
+                        break
+                    function = call.get("function") or {}
+                    name = str(function.get("name") or "")
+                    try:
+                        arguments = json.loads(function.get("arguments") or "{}")
+                        if not isinstance(arguments, dict):
+                            raise ValueError(self.tr("chat_invalid_arguments"))
+                    except (json.JSONDecodeError, ValueError) as exc:
+                        result = self.tr("chat_tool_failed", error=exc)
+                    else:
+                        tool = tool_map.get(name)
+                        if tool is None:
+                            result = self.tr("chat_tool_unknown")
+                        else:
+                            approval = {"event": threading.Event(), "approved": False,
+                                        "tool": tool, "arguments": arguments}
+                            self.chat_events.put(("approval", approval))
+                            while not approval["event"].wait(0.1):
+                                if stop_event.is_set():
+                                    break
+                            if stop_event.is_set():
+                                break
+                            if approval["approved"]:
+                                self.chat_events.put(("tool_call", (tool.qualified_name, arguments)))
+                                try:
+                                    result = self.chat_mcp_manager.call_tool(tool.server, tool.name, arguments)
+                                except Exception as exc:
+                                    result = self.tr("chat_tool_failed", error=exc)
+                            else:
+                                result = self.tr("chat_tool_denied")
+                    messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
+                                     "name": name, "content": str(result)[:12000]})
+                    self.chat_events.put(("tool_result", (name, str(result)[:12000])))
+                if stop_event.is_set():
+                    break
+            self.chat_events.put(("done", (session_id, messages, stop_event.is_set())))
+        except Exception as exc:
+            self.chat_events.put(("error", (session_id, messages, str(exc) or exc.__class__.__name__)))
+
+    def _chat_poll_events(self):
+        try:
+            while True:
+                kind, payload = self.chat_events.get_nowait()
+                if kind == "token":
+                    self._chat_append_live(payload)
+                elif kind == "approval":
+                    self._chat_approve_tool(payload)
+                elif kind == "tool_call":
+                    name, args = payload
+                    self._chat_append_live("\n" + self.tr("chat_tool_call", name=name) +
+                                           "\n" + json.dumps(args, ensure_ascii=False, indent=2) + "\n", "tool")
+                elif kind == "tool_result":
+                    name, result = payload
+                    self._chat_append_live(self.tr("chat_tool_result", name=name, preview=result[:240]) + "\n\n", "tool")
+                elif kind == "done":
+                    self._chat_finish(*payload)
+                elif kind == "error":
+                    self._chat_finish_error(*payload)
+        except queue.Empty:
+            pass
+        if self.chat_active:
+            try:
+                self.chat_poll_job = self.root.after(60, self._chat_poll_events)
+            except tk.TclError:
+                pass
+
+    def _chat_approve_tool(self, request):
+        tool = request["tool"]
+        details = self.tr("chat_tool_approval_body", server=tool.server, name=tool.name,
+                          description=tool.description or tool.name,
+                          arguments=json.dumps(request["arguments"], ensure_ascii=False, indent=2))
+        request["approved"] = messagebox.askyesno(self.tr("chat_tool_approval"), details, parent=self.root)
+        request["event"].set()
+
+    def _chat_stop(self):
+        if self.chat_stop_event is not None:
+            self.chat_stop_event.set()
+            self._chat_set_status(self.tr("chat_stopping"))
+
+    def _chat_finish(self, session_id, messages, cancelled=False):
+        if self.chat_session and self.chat_session.get("id") == session_id:
+            self.chat_session["messages"] = messages
+            chat_store.save_session(self.chat_config_dir, self.chat_session)
+            self._chat_load_sessions()
+            self._chat_render_session()
+        self._chat_reset_controls()
+        self._chat_set_status(self.tr("chat_cancelled") if cancelled else "")
+
+    def _chat_finish_error(self, session_id, messages, error):
+        if self.chat_session and self.chat_session.get("id") == session_id:
+            self.chat_session["messages"] = messages
+            chat_store.save_session(self.chat_config_dir, self.chat_session)
+            self._chat_load_sessions()
+            self._chat_render_session()
+        self._chat_append_live(self.tr("chat_error", error=error) + "\n", "tool")
+        self._chat_reset_controls()
+
+    def _chat_reset_controls(self):
+        self.chat_active = False
+        self.chat_stop_event = None
+        if self.chat_send_button is not None:
+            self.chat_send_button.configure(state=tk.NORMAL)
+        if self.chat_stop_button is not None:
+            self.chat_stop_button.configure(state=tk.DISABLED)
+        if self.chat_session_combo is not None:
+            self.chat_session_combo.configure(state="readonly")
+
+    def _chat_set_status(self, text):
+        if self.chat_status_label is not None:
+            try:
+                self.chat_status_label.configure(text=text)
+            except tk.TclError:
+                pass
+
+    def _chat_update_status(self):
+        if self.chat_status_label is None:
+            return
+        if not self.is_running or not self.server_ready:
+            self._chat_set_status(self.tr("chat_needs_server"))
+        elif self.chat_agent_var.get():
+            self._chat_set_status(self.tr("chat_mcp_tools", count=len(self.chat_mcp_manager.all_tools())))
+        else:
+            self._chat_set_status(self.tr("chat_agent_off"))
+
+    def _chat_open_mcp_dialog(self):
+        current = self.chat_mcp_dialog
+        try:
+            if current is not None and current.winfo_exists():
+                current.deiconify(); current.lift(); return
+        except tk.TclError:
+            pass
+        window = tk.Toplevel(self.root)
+        self.chat_mcp_dialog = window
+        window.title(self.tr("chat_mcp_title"))
+        window.geometry("720x440")
+        window.transient(self.root)
+        tk.Label(window, text=self.tr("chat_mcp_hint"), anchor=tk.W, justify=tk.LEFT,
+                 wraplength=680).pack(fill=tk.X, padx=10, pady=(10, 6))
+        tree = ttk.Treeview(window, columns=("name", "command", "args", "status"), show="headings", height=8)
+        for column, key, width in (("name", "chat_mcp_name", 120), ("command", "chat_mcp_command", 160),
+                                   ("args", "chat_mcp_args", 250), ("status", "chat_mcp_status", 110)):
+            tree.heading(column, text=self.tr(key)); tree.column(column, width=width, stretch=column in ("command", "args"))
+        tree.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        fields = tk.Frame(window); fields.pack(fill=tk.X, padx=10, pady=4)
+        entries = {}
+        for key, width in (("name", 16), ("command", 24), ("args", 44)):
+            tk.Label(fields, text=self.tr(f"chat_mcp_{key}")).pack(side=tk.LEFT, padx=(4, 2))
+            entry = tk.Entry(fields, width=width); entry.pack(side=tk.LEFT, padx=(0, 6)); entries[key] = entry
+        self.chat_mcp_tree, self.chat_mcp_entries = tree, entries
+
+        def redraw():
+            for item in tree.get_children(): tree.delete(item)
+            connected = set(self.chat_mcp_manager.connected_names())
+            for index, server in enumerate(self.chat_mcp_servers):
+                status = self.tr("chat_mcp_status_on") if server.get("name") in connected else self.tr("chat_mcp_status_off")
+                raw_args = server.get("args", [])
+                args_text = raw_args if isinstance(raw_args, str) else " ".join(str(arg) for arg in raw_args)
+                tree.insert("", tk.END, iid=str(index), values=(server.get("name", ""), server.get("command", ""),
+                            args_text, status))
+        self._chat_mcp_redraw = redraw
+
+        def selected_index():
+            selection = tree.selection()
+            return int(selection[0]) if selection else None
+
+        def select_row(_event=None):
+            index = selected_index()
+            if index is None or index >= len(self.chat_mcp_servers): return
+            server = self.chat_mcp_servers[index]
+            for key in entries: entries[key].delete(0, tk.END)
+            entries["name"].insert(0, server.get("name", ""))
+            entries["command"].insert(0, server.get("command", ""))
+            raw_args = server.get("args", [])
+            entries["args"].insert(0, raw_args if isinstance(raw_args, str) else " ".join(str(arg) for arg in raw_args))
+        tree.bind("<<TreeviewSelect>>", select_row)
+
+        def save_entry():
+            name = entries["name"].get().strip()
+            command = entries["command"].get().strip()
+            if not name or not command:
+                messagebox.showwarning(self.tr("msg_attention"), self.tr("chat_mcp_required"), parent=window); return
+            try:
+                args = shlex.split(entries["args"].get())
+            except ValueError as exc:
+                messagebox.showerror(self.tr("msg_error"), str(exc), parent=window); return
+            index = selected_index()
+            if index is not None and index < len(self.chat_mcp_servers):
+                old_name = self.chat_mcp_servers[index].get("name")
+                if any(i != index and item.get("name") == name for i, item in enumerate(self.chat_mcp_servers)):
+                    messagebox.showwarning(self.tr("msg_attention"), self.tr("chat_mcp_duplicate"), parent=window); return
+                self.chat_mcp_manager.disconnect(old_name)
+                entry = {"name": name, "command": command, "args": args,
+                         "env": self.chat_mcp_servers[index].get("env", {}),
+                         "enabled": self.chat_mcp_servers[index].get("enabled", True)}
+                self.chat_mcp_servers[index] = entry
+            else:
+                if any(item.get("name") == name for item in self.chat_mcp_servers):
+                    messagebox.showwarning(self.tr("msg_attention"), self.tr("chat_mcp_duplicate"), parent=window); return
+                entry = {"name": name, "command": command, "args": args, "env": {}, "enabled": True}
+                self.chat_mcp_servers.append(entry)
+            mcp_manager.save_mcp_servers(self.chat_config_dir, self.chat_mcp_servers)
+            redraw(); self._chat_update_status()
+        
+        def remove_entry():
+            index = selected_index()
+            if index is None: return
+            self.chat_mcp_manager.disconnect(self.chat_mcp_servers[index].get("name", ""))
+            self.chat_mcp_servers.pop(index)
+            mcp_manager.save_mcp_servers(self.chat_config_dir, self.chat_mcp_servers)
+            redraw(); self._chat_update_status()
+
+        def connect_entry():
+            index = selected_index()
+            if index is None: return
+            server = dict(self.chat_mcp_servers[index])
+            self._chat_mcp_status_label.configure(text=self.tr("chat_mcp_connecting"))
+            threading.Thread(target=self._chat_mcp_connect_worker, args=(server,), daemon=True).start()
+
+        actions = tk.Frame(window); actions.pack(fill=tk.X, padx=10, pady=(4, 10))
+        tk.Button(actions, text=self.tr("chat_mcp_add"), command=save_entry).pack(side=tk.LEFT, padx=2)
+        tk.Button(actions, text=self.tr("chat_mcp_remove"), command=remove_entry).pack(side=tk.LEFT, padx=2)
+        tk.Button(actions, text=self.tr("chat_mcp_connect"), command=connect_entry).pack(side=tk.LEFT, padx=2)
+        tk.Button(actions, text=self.tr("chat_mcp_disconnect"), command=lambda: self._chat_mcp_disconnect_selected(selected_index)).pack(side=tk.LEFT, padx=2)
+        self._chat_mcp_status_label = tk.Label(actions, text="", anchor=tk.W); self._chat_mcp_status_label.pack(side=tk.LEFT, padx=8)
+        redraw(); self.apply_theme()
+
+    def _chat_mcp_connect_worker(self, server):
+        try:
+            tools = self.chat_mcp_manager.connect(server)
+            result = (server.get("name"), len(tools), None)
+        except Exception as exc:
+            result = (server.get("name"), 0, str(exc) or exc.__class__.__name__)
+        try:
+            self.root.after(0, lambda: self._chat_mcp_connect_finished(*result))
+        except tk.TclError:
+            pass
+
+    def _chat_mcp_connect_finished(self, name, count, error):
+        label = getattr(self, "_chat_mcp_status_label", None)
+        try:
+            if label is not None and label.winfo_exists():
+                label.configure(text=self.tr("chat_mcp_error", error=error) if error else self.tr("chat_mcp_tools", count=count))
+            if getattr(self, "_chat_mcp_redraw", None): self._chat_mcp_redraw()
+        except tk.TclError:
+            pass
+        self._chat_update_status()
+
+    def _chat_mcp_disconnect_selected(self, selected_index):
+        index = selected_index()
+        if index is None or index >= len(self.chat_mcp_servers): return
+        self.chat_mcp_manager.disconnect(self.chat_mcp_servers[index].get("name", ""))
+        if getattr(self, "_chat_mcp_redraw", None): self._chat_mcp_redraw()
+        self._chat_update_status()
 
     def _terminal_set_status(self, text):
         try:
@@ -6925,6 +7505,7 @@ class LlamaServerGUI:
             self.stop_loading_blink()
             self.status_label.config(text=self.tr("status_running"), fg=self._status_fg("ok"))
             self._update_badge_status()
+            self._chat_update_status()
             self.play_loaded_sound()
             if self.open_browser_on_load_var.get():
                 self.open_server_in_browser()
@@ -6934,6 +7515,7 @@ class LlamaServerGUI:
         self.is_running = False
         self.server_ready = False
         self._update_badge_status()
+        self._chat_update_status()
         self.start_btn.config(state=tk.NORMAL)
         self.stop_btn.config(state=tk.DISABLED)
         self.restart_btn.config(state=tk.DISABLED)
@@ -6956,6 +7538,7 @@ class LlamaServerGUI:
         if self.is_running:
             if messagebox.askokcancel(self.tr("msg_exit"), self.tr("msg_exit_confirm")):
                 proc = self.process
+                self._shutdown_chat()
                 self.stop_server()
                 self._save_config_safely()
                 self.root.destroy()
@@ -6963,8 +7546,19 @@ class LlamaServerGUI:
                 # чтобы не оставить сироту, держащую порт.
                 self._reap_process(proc)
         else:
+            self._shutdown_chat()
             self._save_config_safely()
             self.root.destroy()
+
+    def _shutdown_chat(self):
+        if self.chat_stop_event is not None:
+            self.chat_stop_event.set()
+        self.chat_mcp_manager.disconnect_all()
+        if self.chat_poll_job is not None:
+            try:
+                self.root.after_cancel(self.chat_poll_job)
+            except tk.TclError:
+                pass
 
 
 if __name__ == "__main__":
