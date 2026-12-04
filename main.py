@@ -16,6 +16,7 @@ import urllib.request
 import webbrowser
 import zipfile
 import tarfile
+import memory_estimator
 
 if sys.platform == "win32":
     from ctypes import wintypes
@@ -848,12 +849,15 @@ class LlamaServerGUI:
         self.update_badge = None
         self.badge = None
         self._exe_edit_job = None
+        self._memory_estimate_job = None
+        self._memory_estimate_generation = 0
 
         self.apply_window_geometry()
         self._setup_default_fonts()
         self.create_menu()
         self.create_widgets()
         self.apply_config_to_form()
+        self._schedule_memory_estimate()
         self.root.bind("<Button-1>", self._terminal_release_focus, add="+")
         self.root.after(150, self._init_paned_sash)
         if getattr(self, "first_run", False):
@@ -1040,6 +1044,34 @@ class LlamaServerGUI:
             btn.configure(command=lambda m=dropdown, b=btn: self._toggle_menu_popup(b, m))
             btn.pack(side=tk.LEFT)
             self._menu_buttons.append(btn)
+
+        # Кнопка "Поставить звезду" с золотой звёздочкой
+        star_url = "https://github.com/dmitrymaxs/LLM_Server_Controller"
+        pal = self._current_palette()
+        star_bg = pal.get("menu_bg", "#ffffff")
+        star_hover_bg = pal.get("button_hover", star_bg)
+        
+        # Get translated text
+        if self.i18n.language == "en":
+            star_text = "⭐ Star this project"
+        else:
+            star_text = "⭐ Поставить звезду"
+        
+        star_btn = tk.Button(
+            menu_bar_frame,
+            text=star_text,
+            relief=tk.FLAT,
+            padx=10,
+            pady=4,
+            fg="#FFD700",  # золотой цвет
+            cursor="hand2",
+            font=("Segoe UI", 9, "bold"),
+            bg=star_bg,
+            activebackground=star_hover_bg,
+        )
+        star_btn.configure(command=lambda: webbrowser.open(star_url))
+        star_btn.pack(side=tk.RIGHT, padx=(0, 10))
+        self._menu_buttons.append(star_btn)
         self.menu_bar_frame = menu_bar_frame
         self.menu_bar = menu_bar_frame
         self._theme_menus = [file_menu, help_menu, sound_menu, params_menu, view_menu]
@@ -2312,6 +2344,7 @@ class LlamaServerGUI:
             pass
         self.create_widgets()
         self._restore_form_snapshot(snapshot)
+        self._schedule_memory_estimate()
         self.root.after(150, self._init_paned_sash)
 
     def apply_window_geometry(self):
@@ -2401,6 +2434,8 @@ class LlamaServerGUI:
         tk.Label(path_frame, text=self.tr("label_model")).grid(row=1, column=0, sticky=tk.W, pady=2)
         self.model_entry = tk.Entry(path_frame)
         self.model_entry.grid(row=1, column=1, sticky=tk.EW, padx=5, pady=2)
+        self.model_entry.bind("<KeyRelease>", self._schedule_memory_estimate)
+        self.model_entry.bind("<FocusOut>", self._schedule_memory_estimate)
         tk.Button(path_frame, text=self.tr("btn_browse"), command=self.browse_model).grid(row=1, column=2, padx=2, pady=2)
 
         size_frame = tk.Frame(path_frame)
@@ -2420,6 +2455,11 @@ class LlamaServerGUI:
         tk.Label(path_frame, text=self.tr("label_commands")).grid(row=3, column=0, sticky=tk.W, pady=2)
         self.custom_args_entry = tk.Entry(path_frame, font=("Consolas", 9))
         self.custom_args_entry.grid(row=3, column=1, columnspan=4, sticky=tk.EW, padx=5, pady=2)
+        self.custom_args_entry.bind("<KeyRelease>", self._schedule_memory_estimate)
+        self.custom_args_entry.bind("<FocusOut>", self._schedule_memory_estimate)
+        self.memory_estimate_label = tk.Label(path_frame, text=self.tr("memory_choose_model"), anchor=tk.W,
+                                              font=("Arial", 9), justify=tk.LEFT)
+        self.memory_estimate_label.grid(row=4, column=0, columnspan=6, sticky=tk.EW, padx=4, pady=(3, 1))
         path_frame.columnconfigure(1, weight=1)
 
         toolbar = tk.Frame(left_container)
@@ -2599,6 +2639,8 @@ class LlamaServerGUI:
         self._theme_menus.append(self.log_context_menu)
         self.apply_theme()
         self._refresh_server_version_label(detect=False)
+        self._bind_memory_estimate_changes()
+        self._schedule_memory_estimate()
 
     # ================= КОНСОЛЬ (правая панель) =================
     def _build_terminal_panel(self):
@@ -5697,6 +5739,7 @@ class LlamaServerGUI:
         except OSError as exc:
             messagebox.showerror(self.tr("msg_save_error"), str(exc))
             return
+        self._schedule_memory_estimate()
         messagebox.showinfo(self.tr("msg_success"), self.tr("msg_model_set", path=path))
 
     def _models_reveal(self):
@@ -6200,6 +6243,7 @@ class LlamaServerGUI:
         if file_path:
             self.model_entry.delete(0, tk.END)
             self.model_entry.insert(0, os.path.normpath(file_path))
+            self._schedule_memory_estimate()
 
     def save_current_settings(self):
         try:
@@ -6408,6 +6452,139 @@ class LlamaServerGUI:
             return widget.get()
         return widget.get().strip()
 
+    def _bind_memory_estimate_changes(self):
+        """Refresh the estimate when a memory-relevant control changes."""
+        for name in ("--ctx-size", "--parallel", "--cache-type-k", "--cache-type-v",
+                     "--n-gpu-layers", "--no-kv-offload", "--device", *BACKEND_DEVICE_KEYS):
+            widget = self.param_entries.get(name)
+            if isinstance(widget, (tk.StringVar, tk.BooleanVar)):
+                try:
+                    widget.trace_add("write", lambda *_args: self._schedule_memory_estimate())
+                except tk.TclError:
+                    pass
+            elif isinstance(widget, tk.Entry):
+                widget.bind("<KeyRelease>", self._schedule_memory_estimate, add="+")
+                widget.bind("<FocusOut>", self._schedule_memory_estimate, add="+")
+
+    def _schedule_memory_estimate(self, _event=None):
+        """Debounce edits and parse GGUF/adapter data off the Tk UI thread."""
+        try:
+            if self._memory_estimate_job is not None:
+                self.root.after_cancel(self._memory_estimate_job)
+            self._memory_estimate_job = self.root.after(500, self._start_memory_estimate)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _memory_estimate_inputs(self):
+        params = {name: self.get_param_value(name) for name in
+                  ("--ctx-size", "--parallel", "--cache-type-k", "--cache-type-v",
+                   "--n-gpu-layers", "--no-kv-offload", "--device", *BACKEND_DEVICE_KEYS)}
+        if not params.get("--device"):
+            params["--device"] = next((params[key] for key in BACKEND_DEVICE_KEYS if params.get(key)), "")
+        # Explicit additional flags take precedence just as they do on the command line.
+        custom = self.parse_custom_args(self.custom_args_entry.get()) if hasattr(self, "custom_args_entry") else []
+        aliases = {"-c": "--ctx-size", "-ngl": "--n-gpu-layers", "-ctk": "--cache-type-k",
+                   "-ctv": "--cache-type-v", "-np": "--parallel", "--device-cuda": "--device",
+                   "--device-vulkan": "--device", "--device-hip": "--device"}
+        booleans = {"--no-kv-offload"}
+        for index, token in enumerate(custom):
+            key = aliases.get(token, token)
+            if key in booleans:
+                params[key] = True
+            elif key in params and index + 1 < len(custom):
+                params[key] = custom[index + 1]
+        return params
+
+    def _start_memory_estimate(self):
+        self._memory_estimate_job = None
+        model_path = self.model_entry.get().strip() if hasattr(self, "model_entry") else ""
+        self._memory_estimate_generation += 1
+        generation = self._memory_estimate_generation
+        if not model_path or not os.path.isfile(model_path) or not model_path.lower().endswith(".gguf"):
+            try:
+                self.memory_estimate_label.config(text=self.tr("memory_invalid_model"), fg=self._current_palette()["muted_fg"])
+            except (tk.TclError, AttributeError):
+                pass
+            return
+        try:
+            self.memory_estimate_label.config(text=self.tr("memory_analyzing"), fg=self._current_palette()["muted_fg"])
+        except (tk.TclError, AttributeError):
+            return
+        params = self._memory_estimate_inputs()
+        threading.Thread(target=self._memory_estimate_worker, args=(generation, model_path, params), daemon=True).start()
+
+    def _memory_estimate_worker(self, generation, model_path, params):
+        try:
+            result = memory_estimator.estimate(model_path, params)
+            error = None
+        except Exception as exc:
+            result, error = None, str(exc) or exc.__class__.__name__
+        try:
+            self.root.after(0, lambda: self._show_memory_estimate(generation, result, error))
+        except tk.TclError:
+            pass
+
+    def _memory_gib(self, value):
+        return f"{value / (1024 ** 3):.1f} {self.tr('memory_unit_gib')}" if value is not None else self.tr("memory_unknown_value")
+
+    def _show_memory_estimate(self, generation, result, error=None):
+        if generation != self._memory_estimate_generation or not hasattr(self, "memory_estimate_label"):
+            return
+        if error:
+            text = self.tr("memory_estimate_error", error=error)
+            color = self._current_palette()["warning"]
+        else:
+            gpu = result.get("gpu")
+            ram_free = result.get("ram_free")
+            vram_free = gpu.get("free") if gpu else None
+            vram_total = gpu.get("total") if gpu else None
+            parts = [self.tr("memory_ram_line", required=self._memory_gib(result['ram_estimate']),
+                             available=self._memory_gib(ram_free))]
+            if gpu:
+                parts.insert(0, self.tr("memory_gpu_line", name=gpu['name'],
+                                        required=self._memory_gib(result['vram_estimate']),
+                                        available=self._memory_gib(vram_free), total=self._memory_gib(vram_total)))
+            else:
+                parts.insert(0, self.tr("memory_gpu_unknown", required=self._memory_gib(result['vram_estimate'])))
+            issues = []
+            if vram_free is not None and result["vram_estimate"] > vram_free:
+                issues.append(self.tr("memory_warning_vram"))
+            if ram_free is not None and result["ram_estimate"] > ram_free:
+                issues.append(self.tr("memory_warning_ram"))
+            if issues:
+                parts.append("⚠ " + "; ".join(issues))
+                color = self._current_palette()["danger"]
+            else:
+                parts.append(self.tr("memory_approximate"))
+                color = self._current_palette()["success"]
+            text = "   |   ".join(parts)
+        try:
+            self.memory_estimate_label.config(text=text, fg=color)
+        except tk.TclError:
+            pass
+
+    def _confirm_memory_estimate(self, model_path, params):
+        try:
+            result = memory_estimator.estimate(model_path, params)
+        except Exception as exc:
+            return messagebox.askyesno(self.tr("msg_attention"),
+                                       self.tr("memory_estimate_failed", error=exc), parent=self.root)
+        gpu = result.get("gpu")
+        vram_free = gpu.get("free") if gpu else None
+        ram_free = result.get("ram_free")
+        issues = []
+        if vram_free is not None and result["vram_estimate"] > vram_free:
+            issues.append(self.tr("memory_vram_short", required=self._memory_gib(result['vram_estimate']),
+                                  available=self._memory_gib(vram_free)))
+        if ram_free is not None and result["ram_estimate"] > ram_free:
+            issues.append(self.tr("memory_ram_line", required=self._memory_gib(result['ram_estimate']),
+                                  available=self._memory_gib(ram_free)))
+        if not issues:
+            return True
+        return messagebox.askyesno(self.tr("msg_attention"),
+                                   self.tr("memory_overrun_title") + "\n\n" + "\n".join(issues) +
+                                   "\n\n" + self.tr("memory_confirm_start"), parent=self.root)
+
     def generate_args(self):
         model_path = os.path.normpath(self.model_entry.get().strip()) if hasattr(self, "model_entry") else ""
         model_name = os.path.splitext(os.path.basename(model_path))[0] if model_path else ""
@@ -6605,6 +6782,9 @@ class LlamaServerGUI:
 
         self.save_config()
         self.apply_window_size_from_fields()
+
+        if not self._confirm_memory_estimate(model_path, self._memory_estimate_inputs()):
+            return
 
         custom_args = self.generate_args()
         extra_args = self.get_custom_args()

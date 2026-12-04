@@ -327,6 +327,24 @@ TRANSLATIONS = {
     "label_window_size": _map("label_window_size", "Окно (Ш×В):", "Window (W×H):"),
     "label_commands": _map("label_commands", "Команды:", "Commands:"),
 
+    # --- Оценка памяти модели ---
+    "memory_choose_model": _map("memory_choose_model", "Оценка памяти: выберите файл GGUF", "Memory estimate: select a GGUF file"),
+    "memory_invalid_model": _map("memory_invalid_model", "Оценка памяти: выберите существующий файл GGUF", "Memory estimate: select an existing GGUF file"),
+    "memory_analyzing": _map("memory_analyzing", "Оценка памяти: анализ модели…", "Memory estimate: analyzing model…"),
+    "memory_estimate_error": _map("memory_estimate_error", "Не удалось оценить память: {error}", "Could not estimate memory: {error}"),
+    "memory_gpu_line": _map("memory_gpu_line", "{name}: VRAM нужно около {required}, доступно {available} / {total}", "{name}: VRAM needs about {required}, {available} / {total} available"),
+    "memory_vram_short": _map("memory_vram_short", "VRAM: нужно около {required}, доступно {available}", "VRAM: about {required} required, {available} available"),
+    "memory_gpu_unknown": _map("memory_gpu_unknown", "GPU: требуется около {required} VRAM; доступную память определить не удалось", "GPU: about {required} VRAM required; available memory could not be detected"),
+    "memory_ram_line": _map("memory_ram_line", "RAM: нужно около {required}, доступно {available}", "RAM: about {required} required, {available} available"),
+    "memory_warning_vram": _map("memory_warning_vram", "видеопамяти может не хватить", "available VRAM may be insufficient"),
+    "memory_warning_ram": _map("memory_warning_ram", "оперативной памяти может не хватить", "available RAM may be insufficient"),
+    "memory_approximate": _map("memory_approximate", "Оценка приблизительная; веса и KV-кэш учтены", "Estimate is approximate; model weights and KV cache are included"),
+    "memory_overrun_title": _map("memory_overrun_title", "Расчёт показывает возможную нехватку памяти:", "The estimate indicates a possible memory shortage:"),
+    "memory_confirm_start": _map("memory_confirm_start", "Оценка приблизительная. Запустить сервер всё равно?", "This estimate is approximate. Start the server anyway?"),
+    "memory_estimate_failed": _map("memory_estimate_failed", "Не удалось оценить память модели:\n{error}\n\nЗапустить сервер всё равно?", "Could not estimate model memory:\n{error}\n\nStart the server anyway?"),
+    "memory_unit_gib": _map("memory_unit_gib", "ГиБ", "GiB"),
+    "memory_unknown_value": _map("memory_unknown_value", "н/д", "N/A"),
+
     # --- Тулбар ---
     "btn_save": _map("btn_save", "Сохранить", "Save"),
     "btn_import": _map("btn_import", "Импорт", "Import"),
@@ -335,6 +353,22 @@ TRANSLATIONS = {
     "btn_start": _map("btn_start", "Запустить", "Start"),
     "btn_stop": _map("btn_stop", "Остановить", "Stop"),
     "btn_restart": _map("btn_restart", "Перезапустить", "Restart"),
+
+    # --- Star Rating (звёздная оценка) ---
+    "rating_title": _map("rating_title", "Оценить ответ", "Rate Response"),
+    "rating_star1": _map("rating_star1", "☆ 1 звезда — плохой", "☆ 1 star - poor"),
+    "rating_star2": _map("rating_star2", "☆☆ 2 звезды — удовлетворительно", "☆☆ 2 stars - fair"),
+    "rating_star3": _map("rating_star3", "★★★ 3 звезды — хорошо", "★★★ 3 stars - good"),
+    "rating_star4": _map("rating_star4", "★★★★ 4 звезды — очень хорошо", "★★★★ 4 stars - very good"),
+    "rating_star5": _map("rating_star5", "★★★★★ 5 звезд — отлично", "★★★★★ 5 stars - excellent"),
+    "rating_save": _map("rating_save", "Сохранить оценку", "Save Rating"),
+
+    # --- Star rating labels (popup) ---
+    "star_label_1": _map("star_label_1", "☆ 1 звезда — плохой", "☆ 1 star - poor"),
+    "star_label_2": _map("star_label_2", "☆☆ 2 звезды — удовлетворительно", "☆☆ 2 stars - fair"),
+    "star_label_3": _map("star_label_3", "★★★ 3 звезды — хорошо", "★★★ 3 stars - good"),
+    "star_label_4": _map("star_label_4", "★★★★ 4 звезды — очень хорошо", "★★★★ 4 stars - very good"),
+    "star_label_5": _map("star_label_5", "★★★★★ 5 звезд — отлично", "★★★★★ 5 stars - excellent"),
     "chk_open_browser": _map("chk_open_browser", "Открыть браузер при загрузке", "Open browser on load"),
     "btn_lang_ru": _map("btn_lang_ru", "RU", "RU"),
     "btn_lang_en": _map("btn_lang_en", "EN", "EN"),
