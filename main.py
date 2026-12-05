@@ -2627,7 +2627,13 @@ class LlamaServerGUI:
         self.params_content_canvas.bind_all("<MouseWheel>", self._on_params_mousewheel, add="+")
 
         for group in PARAM_GROUPS:
-            group_frame = tk.Frame(self.params_content_host, padx=4, pady=2)
+            group_frame = tk.LabelFrame(
+                self.params_content_host,
+                padx=4,
+                pady=2,
+                borderwidth=1,
+                relief=tk.GROOVE,
+            )
             self.param_group_frames[group["id"]] = group_frame
             self._build_param_group_grid(group_frame, group)
 
