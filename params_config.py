@@ -2,7 +2,10 @@
 
 LEGACY_PARAM_ALIASES = {
     "-ncmoe": "--n-cpu-moe",
-    "--spec-draft-n-max": "--draft-max",
+    "--draft-model": "--spec-draft-model",
+    "--draft-max": "--spec-draft-n-max",
+    "--draft-min": "--spec-draft-n-min",
+    "--gpu-layers-draft": "--spec-draft-ngl",
     "-mlock": "--mlock",
 }
 
@@ -128,10 +131,16 @@ PARAM_GROUPS = [
         "title": "Draft Model (Speculative Decoding)",
         "expanded": False,
         "params": [
-            {"key": "--draft-model", "default": "", "hint": "Путь к draft-модели"},
-            {"key": "--draft-max", "default": "", "hint": "Макс. draft-токенов"},
-            {"key": "--draft-min", "default": "", "hint": "Мин. draft-токенов"},
-            {"key": "--gpu-layers-draft", "default": "", "hint": "GPU-слои для draft-модели"},
+            {"key": "--spec-type", "default": "auto", "choices": [
+                "auto", "none", "draft-mtp", "draft-simple", "draft-eagle3",
+                "draft-dflash", "draft-dflash2", "draft-dspark", "draft-lilicorr",
+                "ngram-cache", "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod",
+            ], "hint": "Метод speculative decoding"},
+            {"key": "--spec-draft-model", "default": "", "hint": "Путь к отдельной draft-модели"},
+            {"key": "--spec-draft-n-max", "default": "3", "hint": "Макс. draft-токенов за шаг (llama.cpp по умолчанию: 3)"},
+            {"key": "--spec-draft-n-min", "default": "0", "hint": "Мин. draft-токенов за шаг"},
+            {"key": "--spec-draft-n-ubatch", "default": "", "hint": "Физический batch draft-контекста; уменьшите при нехватке VRAM"},
+            {"key": "--spec-draft-ngl", "default": "", "hint": "GPU-слои для отдельной draft-модели"},
         ],
     },
     {

@@ -1,4 +1,4 @@
-"""Минимальный MCP-клиент (JSON-RPC over stdio) + конфиг серверов.
+"""Минимальный MCP-клиент (JSON-RPC over stdio и Streamable HTTP).
 
 Только stdlib. Поддерживает жизненный цикл:
 - load/save конфига: список серверов {name, command, args, env, enabled}
@@ -19,6 +19,9 @@ import queue
 import subprocess
 import sys
 import threading
+import urllib.parse
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -157,6 +160,178 @@ class _StdioConn:
         except (OSError, ProcessLookupError):
             pass
 
+    def is_alive(self) -> bool:
+        return self.proc.poll() is None
+
+
+class _HttpConn:
+    """MCP Streamable HTTP client connection."""
+
+    def __init__(self, url: str, name: str, headers: Optional[Dict[str, str]] = None):
+        self.url = str(url or "").strip().replace("\\:", ":")
+        parsed = urllib.parse.urlsplit(self.url)
+        is_exa = parsed.hostname == "mcp.exa.ai"
+        self.name = name
+        self.headers = ({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                        "Chrome/131.0.0.0 Safari/537.36"} if is_exa else {})
+        self.headers.update({str(k): str(v) for k, v in (headers or {}).items()})
+        self.session_id = ""
+        self.protocol_version = "2024-11-05"
+        self._id = 0
+        self._lock = threading.Lock()
+        self._closed = False
+        self._sse_response = None
+        self._sse_thread = None
+
+    def _next_id(self) -> int:
+        with self._lock:
+            self._id += 1
+            return self._id
+
+    def _send(self, payload: Dict[str, Any], timeout: int = 20) -> List[Dict[str, Any]]:
+        if self._closed:
+            raise MCPConnectionError(f"MCP '{self.name}': соединение закрыто")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **self.headers,
+        }
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+            headers["MCP-Protocol-Version"] = self.protocol_version
+        req = urllib.request.Request(
+            self.url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                session_id = resp.headers.get("Mcp-Session-Id")
+                if session_id:
+                    self.session_id = session_id
+                raw = resp.read().decode("utf-8", errors="replace")
+                content_type = resp.headers.get_content_type()
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                body = ""
+            raise MCPConnectionError(f"MCP '{self.name}': HTTP {exc.code}: {body[:500]}")
+        except (OSError, ValueError) as exc:
+            raise MCPConnectionError(f"MCP '{self.name}': HTTP request failed: {exc}")
+
+        if not raw.strip():
+            return []
+        messages: List[Dict[str, Any]] = []
+        if content_type == "text/event-stream":
+            data_lines: List[str] = []
+            for line in raw.splitlines() + [""]:
+                if line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip())
+                elif not line and data_lines:
+                    try:
+                        obj = json.loads("\n".join(data_lines))
+                        if isinstance(obj, dict):
+                            messages.append(obj)
+                    except json.JSONDecodeError:
+                        pass
+                    data_lines = []
+        else:
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    messages.append(obj)
+            except json.JSONDecodeError as exc:
+                raise MCPConnectionError(f"MCP '{self.name}': invalid JSON response: {exc}")
+        for item in messages:
+            if item.get("error") and item.get("id") is None:
+                raise MCPConnectionError(f"MCP '{self.name}': {item['error']}")
+        return messages
+
+    def request(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: int = 20) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"jsonrpc": "2.0", "id": self._next_id(), "method": method}
+        if params is not None:
+            payload["params"] = params
+        messages = self._send(payload, timeout=timeout)
+        response = next((item for item in messages if item.get("id") == payload["id"]), None)
+        if response is None:
+            raise MCPConnectionError(f"MCP '{self.name}': no response for {method}")
+        if response.get("error"):
+            raise MCPConnectionError(f"MCP '{self.name}': {response['error']}")
+        return response.get("result") or {}
+
+    def notify(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
+        payload: Dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        self._send(payload)
+
+    def open_event_stream(self, timeout: int = 20) -> None:
+        """Open the optional server-to-client SSE stream for this session."""
+        if not self.session_id or self._sse_thread is not None:
+            return
+        headers = {
+            "Accept": "text/event-stream",
+            "Mcp-Session-Id": self.session_id,
+            "MCP-Protocol-Version": self.protocol_version,
+            **self.headers,
+        }
+        req = urllib.request.Request(self.url, headers=headers, method="GET")
+        try:
+            response = urllib.request.urlopen(req, timeout=timeout)
+            if response.headers.get_content_type() != "text/event-stream":
+                response.close()
+                return
+            self._sse_response = response
+            self._sse_thread = threading.Thread(target=self._read_event_stream, daemon=True)
+            self._sse_thread.start()
+        except urllib.error.HTTPError as exc:
+            # Some MCP servers do not expose a separate GET stream.
+            if exc.code not in (404, 405, 501):
+                raise MCPConnectionError(f"MCP '{self.name}': GET event stream HTTP {exc.code}")
+        except (OSError, ValueError) as exc:
+            raise MCPConnectionError(f"MCP '{self.name}': GET event stream failed: {exc}")
+
+    def _read_event_stream(self):
+        response = self._sse_response
+        if response is None:
+            return
+        try:
+            while not self._closed:
+                line = response.readline()
+                if not line:
+                    break
+                # The stream currently carries server notifications/requests. This
+                # client has no pending server-to-client RPCs, so consume it.
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._sse_response = None
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        if self._sse_response is not None:
+            try:
+                self._sse_response.close()
+            except OSError:
+                pass
+        if not self.session_id:
+            return
+        headers = {**self.headers, "Mcp-Session-Id": self.session_id}
+        try:
+            req = urllib.request.Request(self.url, headers=headers, method="DELETE")
+            with urllib.request.urlopen(req, timeout=3):
+                pass
+        except Exception:
+            pass
+
+    def is_alive(self) -> bool:
+        return not self._closed
+
 
 @dataclass
 class MCPTool:
@@ -187,25 +362,64 @@ class MCPManager:
     """Управляет несколькими MCP-серверами."""
 
     def __init__(self):
-        self._conns: Dict[str, _StdioConn] = {}
+        self._conns: Dict[str, Any] = {}
         self._tools_cache: Dict[str, List[MCPTool]] = {}
+        self._timeouts: Dict[str, float] = {}
         self._lock = threading.Lock()
 
     # -- lifecycle --
     def is_connected(self, name: str) -> bool:
         with self._lock:
             conn = self._conns.get(name)
-        return conn is not None and conn.proc.poll() is None
+        return conn is not None and conn.is_alive()
 
     def connected_names(self) -> List[str]:
         with self._lock:
-            return [n for n, c in self._conns.items() if c.proc.poll() is None]
+            return [n for n, c in self._conns.items() if c.is_alive()]
 
     def connect(self, entry: Dict[str, Any], timeout: int = 20) -> List[MCPTool]:
         name = str(entry.get("name") or "").strip()
-        command = str(entry.get("command") or "").strip()
         if not name:
             raise MCPConnectionError("Пустое имя MCP-сервера")
+        transport = str(entry.get("transport") or "stdio").lower()
+        if transport in {"http", "streamable-http", "streamable_http"}:
+            url = str(entry.get("url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                raise MCPConnectionError(f"MCP '{name}': URL must start with http:// or https://")
+            headers = entry.get("headers") or {}
+            if not isinstance(headers, dict):
+                raise MCPConnectionError(f"MCP '{name}': HTTP headers must be a JSON object")
+            self.disconnect(name)
+            conn = _HttpConn(url, name, headers)
+            request_timeout = max(1, int(timeout))
+            tool_timeout = max(1, int(entry.get("timeout_ms") or 60000) / 1000)
+            try:
+                init_result = conn.request("initialize", {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "llm-server-controller", "version": "0.2.1"},
+                }, timeout=request_timeout)
+                if init_result.get("protocolVersion"):
+                    conn.protocol_version = str(init_result["protocolVersion"])
+                conn.notify("notifications/initialized", {})
+                conn.open_event_stream(timeout=request_timeout)
+                result = conn.request("tools/list", {}, timeout=request_timeout)
+            except Exception as exc:
+                conn.close()
+                raise MCPConnectionError(f"MCP '{name}': handshake failed: {exc}")
+            tools = [
+                MCPTool(server=name, name=str(t.get("name") or ""),
+                        description=str(t.get("description") or ""),
+                        input_schema=t.get("inputSchema") or {})
+                for t in result.get("tools") or [] if isinstance(t, dict) and t.get("name")
+            ]
+            with self._lock:
+                self._conns[name] = conn
+                self._tools_cache[name] = tools
+                self._timeouts[name] = tool_timeout
+            return tools
+
+        command = str(entry.get("command") or "").strip()
         if not command:
             raise MCPConnectionError(f"MCP '{name}': пустая команда запуска")
         args = entry.get("args") or []
@@ -232,6 +446,7 @@ class MCPManager:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 env=env,
+                cwd=entry.get("cwd") or None,
                 startupinfo=si,
                 bufsize=1,
             )
@@ -265,12 +480,14 @@ class MCPManager:
         with self._lock:
             self._conns[name] = conn
             self._tools_cache[name] = tools
+            self._timeouts[name] = max(1, int(entry.get("timeout_ms") or 60000) / 1000)
         return tools
 
     def disconnect(self, name: str) -> None:
         with self._lock:
             conn = self._conns.pop(name, None)
             self._tools_cache.pop(name, None)
+            self._timeouts.pop(name, None)
         if conn is not None:
             conn.close()
 
@@ -279,6 +496,7 @@ class MCPManager:
             conns = list(self._conns.values())
             self._conns.clear()
             self._tools_cache.clear()
+            self._timeouts.clear()
         for c in conns:
             c.close()
 
@@ -293,12 +511,14 @@ class MCPManager:
                 out.extend(lst)
             return out
 
-    def call_tool(self, server: str, tool: str, arguments: Dict[str, Any], timeout: int = 60) -> str:
+    def call_tool(self, server: str, tool: str, arguments: Dict[str, Any], timeout: Optional[int] = None) -> str:
         with self._lock:
             conn = self._conns.get(server)
-        if conn is None or conn.proc.poll() is not None:
+            server_timeout = self._timeouts.get(server, 60)
+        if conn is None or not conn.is_alive():
             raise MCPConnectionError(f"MCP '{server}': нет подключения")
-        result = conn.request("tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout)
+        result = conn.request("tools/call", {"name": tool, "arguments": arguments or {}},
+                              timeout=timeout or server_timeout)
         parts: List[str] = []
         for item in result.get("content") or []:
             if not isinstance(item, dict):

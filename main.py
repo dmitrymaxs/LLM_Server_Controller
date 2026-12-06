@@ -758,6 +758,8 @@ class LlamaServerGUI:
         self.default_params = build_default_params()
         self.default_cli_params = build_default_cli_params()
         self.default_bench_params = build_default_bench_params()
+        self._model_profile_switch_job = None
+        self._active_model_profile_key = None
         self.default_config = self.get_default_config()
         # llama-cli в правом терминале (интерактивная сессия, не сервер).
         self.cli_running = False
@@ -840,6 +842,7 @@ class LlamaServerGUI:
         self.chat_config_dir = get_user_config_dir()
         self.chat_mcp_manager = mcp_manager.MCPManager()
         self.chat_mcp_servers = mcp_manager.load_mcp_servers(self.chat_config_dir)
+        self.chat_mcp_connecting = set()
         self.chat_mcp_dialog = None
         self.chat_message_text = None
         self.chat_input_text = None
@@ -1314,6 +1317,7 @@ class LlamaServerGUI:
         return {
             "exe_path": "",
             "model_path": "",
+            "model_profiles": {},
             "language": DEFAULT_LANGUAGE,
             "install": {
                 "directory": "",
@@ -1424,6 +1428,35 @@ class LlamaServerGUI:
                 else:
                     config["params"][param] = str(value)
 
+        loaded_profiles = loaded_config.get("model_profiles", {})
+        if isinstance(loaded_profiles, dict):
+            for profile_path, profile in loaded_profiles.items():
+                if not isinstance(profile, dict):
+                    continue
+                key = self._model_profile_key(profile_path)
+                if not key:
+                    continue
+                profile_params = self.default_params.copy()
+                normalized = normalize_loaded_params(profile.get("params", {}))
+                for param, default_value in self.default_params.items():
+                    if param in normalized:
+                        value = normalized[param]
+                        profile_params[param] = bool(value) if isinstance(default_value, bool) else str(value)
+                custom = profile.get("custom_args", "")
+                config["model_profiles"][key] = {
+                    "params": profile_params,
+                    "custom_args": custom if isinstance(custom, str) else str(custom or ""),
+                }
+
+        current_profile_key = self._model_profile_key(config.get("model_path", ""))
+        if current_profile_key and current_profile_key not in config["model_profiles"]:
+            # Migrate the old single-model configuration into a profile for its
+            # currently selected model without changing its launch settings.
+            config["model_profiles"][current_profile_key] = {
+                "params": config["params"].copy(),
+                "custom_args": config["custom_args"],
+            }
+
         return config
 
     def load_config(self, file_path=None):
@@ -1454,7 +1487,113 @@ class LlamaServerGUI:
                 pass
         return self.get_default_config()
 
+    def _model_profile_key(self, model_path):
+        path = str(model_path or "").strip()
+        if not path:
+            return ""
+        try:
+            return os.path.normcase(os.path.abspath(os.path.normpath(os.path.expanduser(path))))
+        except (OSError, TypeError, ValueError):
+            return os.path.normcase(os.path.normpath(path))
+
+    def _current_model_launch_settings(self):
+        params = {}
+        for param, widget in getattr(self, "param_entries", {}).items():
+            if isinstance(widget, tk.BooleanVar):
+                params[param] = widget.get()
+            else:
+                value = widget.get()
+                params[param] = value.strip() if isinstance(value, str) else value
+        custom_args = self.custom_args_entry.get().strip() if hasattr(self, "custom_args_entry") else self.config.get("custom_args", "")
+        return {"params": params, "custom_args": custom_args}
+
+    def _apply_model_launch_settings(self, settings):
+        params = settings.get("params", {})
+        for param, widget in getattr(self, "param_entries", {}).items():
+            value = params.get(param, self.default_params.get(param, ""))
+            if isinstance(widget, tk.BooleanVar):
+                widget.set(bool(value))
+            elif isinstance(widget, tk.StringVar):
+                widget.set(str(value))
+            else:
+                widget.delete(0, tk.END)
+                widget.insert(0, str(value))
+        if hasattr(self, "custom_args_entry"):
+            self.custom_args_entry.delete(0, tk.END)
+            self.custom_args_entry.insert(0, str(settings.get("custom_args", "") or ""))
+        self.config["params"] = {
+            param: params.get(param, default)
+            for param, default in self.default_params.items()
+        }
+        self.config["custom_args"] = str(settings.get("custom_args", "") or "")
+        self._schedule_memory_estimate()
+
+    def _store_model_launch_settings(self, profile_key, settings=None):
+        if not profile_key:
+            return
+        settings = settings or self._current_model_launch_settings()
+        params = self.default_params.copy()
+        params.update(settings.get("params", {}))
+        profile = {
+            "params": params,
+            "custom_args": str(settings.get("custom_args", "") or ""),
+        }
+        self.config.setdefault("model_profiles", {})[profile_key] = profile
+        self.config["params"] = params.copy()
+        self.config["custom_args"] = profile["custom_args"]
+
+    def _activate_model_profile(self, model_path, save_current=True, force=False):
+        profile_key = self._model_profile_key(model_path)
+        if not profile_key or (profile_key == self._active_model_profile_key and not force):
+            return False
+
+        current_settings = None
+        old_key = self._active_model_profile_key
+        if save_current and old_key:
+            current_settings = self._current_model_launch_settings()
+            self._store_model_launch_settings(old_key, current_settings)
+
+        profiles = self.config.setdefault("model_profiles", {})
+        profile = profiles.get(profile_key)
+        if profile is None:
+            # A model's first profile inherits the settings currently in the form,
+            # so changing models does not unexpectedly reset launch options.
+            profile = current_settings or {
+                "params": self.config.get("params", self.default_params).copy(),
+                "custom_args": self.config.get("custom_args", ""),
+            }
+            self._store_model_launch_settings(profile_key, profile)
+
+        self._active_model_profile_key = profile_key
+        self._apply_model_launch_settings(profile)
+        return True
+
+    def _schedule_model_profile_switch(self, _event=None):
+        try:
+            if self._model_profile_switch_job is not None:
+                self.root.after_cancel(self._model_profile_switch_job)
+            self._model_profile_switch_job = self.root.after(500, self._switch_model_profile_from_entry)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _switch_model_profile_from_entry(self):
+        self._model_profile_switch_job = None
+        path = self.model_entry.get().strip() if hasattr(self, "model_entry") else ""
+        if not path.lower().endswith(".gguf") or not os.path.isfile(path):
+            return
+        if self._activate_model_profile(path):
+            try:
+                self.save_config()
+            except OSError:
+                pass
+
     def collect_form_state(self):
+        if hasattr(self, "model_entry"):
+            model_path = self.model_entry.get().strip()
+            self._activate_model_profile(model_path)
+            active_key = self._model_profile_key(model_path)
+            if active_key and active_key == self._active_model_profile_key:
+                self._store_model_launch_settings(active_key)
         params = {}
         for param, widget in self.param_entries.items():
             if isinstance(widget, tk.BooleanVar):
@@ -1468,6 +1607,7 @@ class LlamaServerGUI:
         return {
             "exe_path": os.path.normpath(self.exe_entry.get().strip()) if hasattr(self, "exe_entry") else self.config.get("exe_path", ""),
             "model_path": os.path.normpath(self.model_entry.get().strip()) if hasattr(self, "model_entry") else self.config.get("model_path", ""),
+            "model_profiles": self.config.get("model_profiles", {}),
             "language": self.i18n.language,
             "install": {
                 "directory": self.config.get("install", {}).get("directory", ""),
@@ -2420,6 +2560,9 @@ class LlamaServerGUI:
                 widget.delete(0, tk.END)
                 widget.insert(0, str(value))
 
+        self._active_model_profile_key = None
+        self._activate_model_profile(self.config.get("model_path", ""), save_current=False, force=True)
+
         try:
             chat_visible = bool(self.config.get("chat_visible", False))
             terminal_visible = bool(self.config.get("terminal_visible", False)) and not chat_visible
@@ -2478,6 +2621,8 @@ class LlamaServerGUI:
         self.model_entry.grid(row=1, column=1, sticky=tk.EW, padx=5, pady=2)
         self.model_entry.bind("<KeyRelease>", self._schedule_memory_estimate)
         self.model_entry.bind("<FocusOut>", self._schedule_memory_estimate)
+        self.model_entry.bind("<KeyRelease>", self._schedule_model_profile_switch, add="+")
+        self.model_entry.bind("<FocusOut>", self._switch_model_profile_from_entry, add="+")
         tk.Button(path_frame, text=self.tr("btn_browse"), command=self.browse_model).grid(row=1, column=2, padx=2, pady=2)
 
         size_frame = tk.Frame(path_frame)
@@ -2746,9 +2891,12 @@ class LlamaServerGUI:
         header = tk.Frame(self.chat_frame)
         header.pack(fill=tk.X, pady=(0, 4))
         tk.Button(header, text=self.tr("chat_new"), command=self._chat_new_session).pack(side=tk.LEFT, padx=(0, 3))
-        self.chat_session_combo = ttk.Combobox(header, state="readonly", width=22)
+        self.chat_session_combo = ttk.Combobox(header, state="normal", width=22)
         self.chat_session_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=3)
         self.chat_session_combo.bind("<<ComboboxSelected>>", self._chat_session_selected)
+        self.chat_session_combo.bind("<Return>", self._chat_rename_session)
+        self.chat_session_combo.bind("<FocusOut>", self._chat_rename_session)
+        self._chat_bind_context_menu(self.chat_session_combo, editable=True)
         tk.Button(header, text=self.tr("chat_delete"), command=self._chat_delete_session).pack(side=tk.LEFT, padx=3)
         tk.Button(header, text=self.tr("chat_mcp"), command=self._chat_open_mcp_dialog).pack(side=tk.LEFT, padx=3)
 
@@ -2758,6 +2906,8 @@ class LlamaServerGUI:
                        command=self._chat_update_status).pack(side=tk.LEFT)
         self.chat_status_label = tk.Label(mode_row, text="", anchor=tk.W, font=("Arial", 8))
         self.chat_status_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        tk.Label(self.chat_frame, text=self.tr("chat_agent_hint"), anchor=tk.W, justify=tk.LEFT,
+                 font=("Arial", 8)).pack(fill=tk.X, pady=(0, 4))
 
         transcript_frame = tk.Frame(self.chat_frame)
         transcript_frame.pack(fill=tk.BOTH, expand=True)
@@ -2766,6 +2916,7 @@ class LlamaServerGUI:
         transcript_scroll = ttk.Scrollbar(transcript_frame, orient=tk.VERTICAL,
                                           command=self.chat_message_text.yview)
         self.chat_message_text.configure(yscrollcommand=transcript_scroll.set)
+        self._chat_bind_context_menu(self.chat_message_text, editable=False)
         transcript_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.chat_message_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
@@ -2775,6 +2926,7 @@ class LlamaServerGUI:
                  font=("Arial", 8)).pack(fill=tk.X, padx=2, pady=(0, 2))
         self.chat_input_text = tk.Text(input_frame, height=4, wrap=tk.WORD,
                                        font=("Segoe UI", 9), padx=5, pady=4)
+        self._chat_bind_context_menu(self.chat_input_text, editable=True)
         self.chat_input_text.pack(fill=tk.X, expand=True)
         self.chat_input_text.bind("<Return>", self._chat_input_return)
         self.chat_input_text.bind("<Control-Return>", lambda _e: (self._chat_send(), "break")[1])
@@ -2788,6 +2940,8 @@ class LlamaServerGUI:
                                                     state=tk.DISABLED, command=self._chat_stop)
         self.chat_stop_button.pack(side=tk.RIGHT)
         self._chat_load_sessions()
+        if self.is_running and self.server_ready:
+            self._chat_connect_enabled_mcp_servers()
         self._chat_update_status()
         self._chat_render_session()
         if self.chat_visible_var.get():
@@ -2921,6 +3075,88 @@ class LlamaServerGUI:
                 messagebox.showerror(self.tr("msg_error"), str(exc), parent=self.root)
                 return
             self._chat_render_session()
+
+    def _chat_rename_session(self, _event=None):
+        """Save a manually edited session title from the editable combobox."""
+        combo = self.chat_session_combo
+        session = self.chat_session
+        if combo is None or not session or self.chat_active:
+            return None
+        # Selecting an existing dropdown item already chooses its session; do not
+        # reinterpret that selection as a rename when focus leaves the combobox.
+        if combo.current() >= 0:
+            return None
+        title = combo.get().strip()
+        if not title:
+            combo.delete(0, tk.END)
+            combo.insert(0, session.get("title", ""))
+            return "break" if _event and getattr(_event, "keysym", "") == "Return" else None
+        if title != session.get("title"):
+            session["title"] = title
+            chat_store.save_session(self.chat_config_dir, session)
+            self._chat_load_sessions()
+        return "break" if _event and getattr(_event, "keysym", "") == "Return" else None
+
+    def _chat_bind_context_menu(self, widget, editable=True):
+        menu = tk.Menu(widget, tearoff=0)
+        if editable:
+            menu.add_command(label=self.tr("ctx_cut"), command=lambda w=widget: w.event_generate("<<Cut>>"))
+        menu.add_command(label=self.tr("btn_copy"), command=lambda w=widget: self._chat_copy_selection(w))
+        if editable:
+            paste = self._chat_paste_title if widget is self.chat_session_combo else None
+            menu.add_command(
+                label=self.tr("ctx_paste"),
+                command=(lambda w=widget: paste(w)) if paste else lambda w=widget: w.event_generate("<<Paste>>"),
+            )
+        menu.add_separator()
+        menu.add_command(label=self.tr("ctx_select_all"), command=lambda w=widget: self._chat_select_all(w))
+        self._theme_menus.append(menu)
+
+        def show(event):
+            try:
+                widget.focus_set()
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                try:
+                    menu.grab_release()
+                except tk.TclError:
+                    pass
+            return "break"
+
+        widget.bind("<Button-3>", show, add="+")
+        if sys.platform == "darwin":
+            widget.bind("<Button-2>", show, add="+")
+
+    def _chat_copy_selection(self, widget):
+        try:
+            selected = widget.selection_get()
+        except tk.TclError:
+            if isinstance(widget, tk.Text):
+                try:
+                    selected = widget.get("sel.first", "sel.last")
+                except tk.TclError:
+                    return
+            else:
+                return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(selected)
+        except tk.TclError:
+            pass
+
+    def _chat_select_all(self, widget):
+        try:
+            if isinstance(widget, tk.Text):
+                widget.tag_add("sel", "1.0", "end-1c")
+            else:
+                widget.selection_range(0, tk.END)
+                widget.icursor(tk.END)
+        except tk.TclError:
+            pass
+
+    def _chat_paste_title(self, widget):
+        widget.event_generate("<<Paste>>")
+        widget.after_idle(self._chat_rename_session)
 
     def _chat_new_session(self):
         if self.chat_active:
@@ -3179,7 +3415,7 @@ class LlamaServerGUI:
         if self.chat_stop_button is not None:
             self.chat_stop_button.configure(state=tk.DISABLED)
         if self.chat_session_combo is not None:
-            self.chat_session_combo.configure(state="readonly")
+            self.chat_session_combo.configure(state="normal")
 
     def _chat_set_status(self, text):
         if self.chat_status_label is not None:
@@ -3194,7 +3430,8 @@ class LlamaServerGUI:
         if not self.is_running or not self.server_ready:
             self._chat_set_status(self.tr("chat_needs_server"))
         elif self.chat_agent_var.get():
-            self._chat_set_status(self.tr("chat_mcp_tools", count=len(self.chat_mcp_manager.all_tools())))
+            tool_count = len(self.chat_mcp_manager.all_tools())
+            self._chat_set_status(self.tr("chat_mcp_tools", count=tool_count) if tool_count else self.tr("chat_mcp_no_tools"))
         else:
             self._chat_set_status(self.tr("chat_agent_off"))
 
@@ -3208,31 +3445,58 @@ class LlamaServerGUI:
         window = tk.Toplevel(self.root)
         self.chat_mcp_dialog = window
         window.title(self.tr("chat_mcp_title"))
-        window.geometry("720x440")
+        window.geometry("900x560")
         window.transient(self.root)
         tk.Label(window, text=self.tr("chat_mcp_hint"), anchor=tk.W, justify=tk.LEFT,
-                 wraplength=680).pack(fill=tk.X, padx=10, pady=(10, 6))
-        tree = ttk.Treeview(window, columns=("name", "command", "args", "status"), show="headings", height=8)
-        for column, key, width in (("name", "chat_mcp_name", 120), ("command", "chat_mcp_command", 160),
-                                   ("args", "chat_mcp_args", 250), ("status", "chat_mcp_status", 110)):
-            tree.heading(column, text=self.tr(key)); tree.column(column, width=width, stretch=column in ("command", "args"))
+                 wraplength=850).pack(fill=tk.X, padx=10, pady=(10, 6))
+        tree = ttk.Treeview(window, columns=("name", "transport", "address", "status"), show="headings", height=8)
+        for column, key, width in (("name", "chat_mcp_name", 150), ("transport", "chat_mcp_transport", 145),
+                                   ("address", "chat_mcp_address", 450), ("status", "chat_mcp_status", 110)):
+            tree.heading(column, text=self.tr(key))
+            tree.column(column, width=width, stretch=column == "address")
         tree.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
-        fields = tk.Frame(window); fields.pack(fill=tk.X, padx=10, pady=4)
+
+        fields = tk.Frame(window)
+        fields.pack(fill=tk.X, padx=10, pady=4)
         entries = {}
-        for key, width in (("name", 16), ("command", 24), ("args", 44)):
-            tk.Label(fields, text=self.tr(f"chat_mcp_{key}")).pack(side=tk.LEFT, padx=(4, 2))
-            entry = tk.Entry(fields, width=width); entry.pack(side=tk.LEFT, padx=(0, 6)); entries[key] = entry
+        name_row = tk.Frame(fields); name_row.pack(fill=tk.X, pady=2)
+        tk.Label(name_row, text=self.tr("chat_mcp_name")).pack(side=tk.LEFT, padx=(4, 2))
+        entries["name"] = tk.Entry(name_row, width=24); entries["name"].pack(side=tk.LEFT, padx=(0, 12))
+        tk.Label(name_row, text=self.tr("chat_mcp_transport")).pack(side=tk.LEFT, padx=(4, 2))
+        transport_var = tk.StringVar(value="stdio")
+        transport_combo = ttk.Combobox(name_row, textvariable=transport_var, state="readonly", width=24,
+                                       values=(self.tr("chat_mcp_stdio"), self.tr("chat_mcp_http")))
+        transport_combo.pack(side=tk.LEFT, padx=(0, 8))
+
+        address_row = tk.Frame(fields); address_row.pack(fill=tk.X, pady=2)
+        tk.Label(address_row, text=self.tr("chat_mcp_address"), width=22, anchor=tk.W).pack(side=tk.LEFT, padx=4)
+        entries["address"] = tk.Entry(address_row); entries["address"].pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        args_row = tk.Frame(fields); args_row.pack(fill=tk.X, pady=2)
+        tk.Label(args_row, text=self.tr("chat_mcp_args"), width=22, anchor=tk.W).pack(side=tk.LEFT, padx=4)
+        entries["args"] = tk.Entry(args_row); entries["args"].pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        headers_row = tk.Frame(fields); headers_row.pack(fill=tk.X, pady=2)
+        tk.Label(headers_row, text=self.tr("chat_mcp_headers"), width=22, anchor=tk.W).pack(side=tk.LEFT, padx=4)
+        entries["headers"] = tk.Entry(headers_row); entries["headers"].pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        for entry_widget in entries.values():
+            self._chat_bind_context_menu(entry_widget, editable=True)
         self.chat_mcp_tree, self.chat_mcp_entries = tree, entries
+
+        def update_transport_fields(_event=None):
+            is_http = transport_var.get() == self.tr("chat_mcp_http")
+            entries["args"].configure(state=tk.DISABLED if is_http else tk.NORMAL)
+            entries["headers"].configure(state=tk.NORMAL if is_http else tk.DISABLED)
+        transport_combo.bind("<<ComboboxSelected>>", update_transport_fields)
 
         def redraw():
             for item in tree.get_children(): tree.delete(item)
             connected = set(self.chat_mcp_manager.connected_names())
             for index, server in enumerate(self.chat_mcp_servers):
                 status = self.tr("chat_mcp_status_on") if server.get("name") in connected else self.tr("chat_mcp_status_off")
-                raw_args = server.get("args", [])
-                args_text = raw_args if isinstance(raw_args, str) else " ".join(str(arg) for arg in raw_args)
-                tree.insert("", tk.END, iid=str(index), values=(server.get("name", ""), server.get("command", ""),
-                            args_text, status))
+                transport = server.get("transport", "stdio")
+                http_mode = transport in ("http", "streamable-http", "streamable_http")
+                address = server.get("url", "") if http_mode else server.get("command", "")
+                transport_label = self.tr("chat_mcp_http") if http_mode else self.tr("chat_mcp_stdio")
+                tree.insert("", tk.END, iid=str(index), values=(server.get("name", ""), transport_label, address, status))
         self._chat_mcp_redraw = redraw
 
         def selected_index():
@@ -3243,40 +3507,64 @@ class LlamaServerGUI:
             index = selected_index()
             if index is None or index >= len(self.chat_mcp_servers): return
             server = self.chat_mcp_servers[index]
-            for key in entries: entries[key].delete(0, tk.END)
+            for key in entries:
+                entries[key].configure(state=tk.NORMAL)
+                entries[key].delete(0, tk.END)
             entries["name"].insert(0, server.get("name", ""))
-            entries["command"].insert(0, server.get("command", ""))
+            transport = server.get("transport", "stdio")
+            http_mode = transport in ("http", "streamable-http", "streamable_http")
+            transport_var.set(self.tr("chat_mcp_http") if http_mode else self.tr("chat_mcp_stdio"))
+            entries["address"].insert(0, server.get("url", "") if http_mode else server.get("command", ""))
             raw_args = server.get("args", [])
             entries["args"].insert(0, raw_args if isinstance(raw_args, str) else " ".join(str(arg) for arg in raw_args))
+            entries["headers"].insert(0, json.dumps(server.get("headers", {}), ensure_ascii=False))
+            update_transport_fields()
         tree.bind("<<TreeviewSelect>>", select_row)
 
         def save_entry():
             name = entries["name"].get().strip()
-            command = entries["command"].get().strip()
-            if not name or not command:
+            address = entries["address"].get().strip()
+            http_mode = transport_var.get() == self.tr("chat_mcp_http")
+            if not name or not address:
                 messagebox.showwarning(self.tr("msg_attention"), self.tr("chat_mcp_required"), parent=window); return
-            try:
-                args = shlex.split(entries["args"].get())
-            except ValueError as exc:
-                messagebox.showerror(self.tr("msg_error"), str(exc), parent=window); return
+            if http_mode:
+                if not address.startswith(("http://", "https://")):
+                    messagebox.showwarning(self.tr("msg_attention"), self.tr("chat_mcp_required"), parent=window); return
+                try:
+                    headers = json.loads(entries["headers"].get() or "{}")
+                    if not isinstance(headers, dict): raise ValueError("headers must be a JSON object")
+                except (json.JSONDecodeError, ValueError) as exc:
+                    messagebox.showerror(self.tr("msg_error"), str(exc), parent=window); return
+                new_entry = {"name": name, "transport": "streamable-http", "url": address,
+                             "headers": headers, "args": []}
+            else:
+                try:
+                    args = shlex.split(entries["args"].get())
+                except ValueError as exc:
+                    messagebox.showerror(self.tr("msg_error"), str(exc), parent=window); return
+                new_entry = {"name": name, "transport": "stdio", "command": address,
+                             "args": args, "headers": {}}
             index = selected_index()
             if index is not None and index < len(self.chat_mcp_servers):
                 old_name = self.chat_mcp_servers[index].get("name")
                 if any(i != index and item.get("name") == name for i, item in enumerate(self.chat_mcp_servers)):
                     messagebox.showwarning(self.tr("msg_attention"), self.tr("chat_mcp_duplicate"), parent=window); return
                 self.chat_mcp_manager.disconnect(old_name)
-                entry = {"name": name, "command": command, "args": args,
-                         "env": self.chat_mcp_servers[index].get("env", {}),
-                         "enabled": self.chat_mcp_servers[index].get("enabled", True)}
+                old_entry = self.chat_mcp_servers[index]
+                new_entry.update({"env": old_entry.get("env", {}), "cwd": old_entry.get("cwd", ""),
+                                  "timeout_ms": old_entry.get("timeout_ms", 30000),
+                                  "enabled": old_entry.get("enabled", True)})
+                entry = new_entry
                 self.chat_mcp_servers[index] = entry
             else:
                 if any(item.get("name") == name for item in self.chat_mcp_servers):
                     messagebox.showwarning(self.tr("msg_attention"), self.tr("chat_mcp_duplicate"), parent=window); return
-                entry = {"name": name, "command": command, "args": args, "env": {}, "enabled": True}
+                entry = {**new_entry, "env": {}, "enabled": True}
                 self.chat_mcp_servers.append(entry)
             mcp_manager.save_mcp_servers(self.chat_config_dir, self.chat_mcp_servers)
             redraw(); self._chat_update_status()
-        
+            self._chat_connect_mcp_server(entry)
+
         def remove_entry():
             index = selected_index()
             if index is None: return
@@ -3289,16 +3577,37 @@ class LlamaServerGUI:
             index = selected_index()
             if index is None: return
             server = dict(self.chat_mcp_servers[index])
-            self._chat_mcp_status_label.configure(text=self.tr("chat_mcp_connecting"))
-            threading.Thread(target=self._chat_mcp_connect_worker, args=(server,), daemon=True).start()
+            self._chat_connect_mcp_server(server)
+
+        def connect_all():
+            self._chat_connect_enabled_mcp_servers()
 
         actions = tk.Frame(window); actions.pack(fill=tk.X, padx=10, pady=(4, 10))
         tk.Button(actions, text=self.tr("chat_mcp_add"), command=save_entry).pack(side=tk.LEFT, padx=2)
         tk.Button(actions, text=self.tr("chat_mcp_remove"), command=remove_entry).pack(side=tk.LEFT, padx=2)
         tk.Button(actions, text=self.tr("chat_mcp_connect"), command=connect_entry).pack(side=tk.LEFT, padx=2)
+        tk.Button(actions, text=self.tr("chat_mcp_connect_all"), command=connect_all).pack(side=tk.LEFT, padx=2)
         tk.Button(actions, text=self.tr("chat_mcp_disconnect"), command=lambda: self._chat_mcp_disconnect_selected(selected_index)).pack(side=tk.LEFT, padx=2)
         self._chat_mcp_status_label = tk.Label(actions, text="", anchor=tk.W); self._chat_mcp_status_label.pack(side=tk.LEFT, padx=8)
-        redraw(); self.apply_theme()
+        redraw(); update_transport_fields(); self.apply_theme()
+
+    def _chat_connect_mcp_server(self, server):
+        name = str(server.get("name") or "")
+        if not name or self.chat_mcp_manager.is_connected(name) or name in self.chat_mcp_connecting:
+            return
+        self.chat_mcp_connecting.add(name)
+        label = getattr(self, "_chat_mcp_status_label", None)
+        try:
+            if label is not None and label.winfo_exists():
+                label.configure(text=self.tr("chat_mcp_connecting"))
+        except tk.TclError:
+            pass
+        threading.Thread(target=self._chat_mcp_connect_worker, args=(dict(server),), daemon=True).start()
+
+    def _chat_connect_enabled_mcp_servers(self):
+        for server in self.chat_mcp_servers:
+            if server.get("enabled", True):
+                self._chat_connect_mcp_server(server)
 
     def _chat_mcp_connect_worker(self, server):
         try:
@@ -3312,6 +3621,7 @@ class LlamaServerGUI:
             pass
 
     def _chat_mcp_connect_finished(self, name, count, error):
+        self.chat_mcp_connecting.discard(name)
         label = getattr(self, "_chat_mcp_status_label", None)
         try:
             if label is not None and label.winfo_exists():
@@ -6320,6 +6630,7 @@ class LlamaServerGUI:
             self.model_entry.insert(0, path)
         except (tk.TclError, AttributeError):
             return
+        self._activate_model_profile(path)
         try:
             self.save_config()
         except OSError as exc:
@@ -6829,6 +7140,11 @@ class LlamaServerGUI:
         if file_path:
             self.model_entry.delete(0, tk.END)
             self.model_entry.insert(0, os.path.normpath(file_path))
+            self._activate_model_profile(file_path)
+            try:
+                self.save_config()
+            except OSError:
+                pass
             self._schedule_memory_estimate()
 
     def save_current_settings(self):
@@ -7190,6 +7506,8 @@ class LlamaServerGUI:
             else:
                 val = widget.get().strip()
                 if val:
+                    if param == "--spec-type" and val == "auto":
+                        continue
                     val = val.replace("{model_name}", model_name).replace("{alias}", model_name)
                     dynamic_args.extend([param, val])
 
@@ -7512,6 +7830,8 @@ class LlamaServerGUI:
             self.status_label.config(text=self.tr("status_running"), fg=self._status_fg("ok"))
             self._update_badge_status()
             self._chat_update_status()
+            if self.chat_visible_var.get():
+                self._chat_connect_enabled_mcp_servers()
             self.play_loaded_sound()
             if self.open_browser_on_load_var.get():
                 self.open_server_in_browser()
