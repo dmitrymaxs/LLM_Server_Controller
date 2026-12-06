@@ -18,7 +18,7 @@ def _map(key: str, ru: str, en: str) -> dict:
 
 TRANSLATIONS = {
     # --- Заголовок окна ---
-    "app_title": _map("app_title", "LLM Server Controller v.0.2.1", "LLM Server Controller v.0.2.1"),
+    "app_title": _map("app_title", "LLM Server Controller v.0.2.2", "LLM Server Controller v.0.2.2"),
 
     # --- Меню ---
     "menu_file": _map("menu_file", "Файл", "File"),

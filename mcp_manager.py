@@ -397,7 +397,7 @@ class MCPManager:
                 init_result = conn.request("initialize", {
                     "protocolVersion": "2025-11-25",
                     "capabilities": {},
-                    "clientInfo": {"name": "llm-server-controller", "version": "0.2.1"},
+                    "clientInfo": {"name": "llm-server-controller", "version": "0.2.2"},
                 }, timeout=request_timeout)
                 if init_result.get("protocolVersion"):
                     conn.protocol_version = str(init_result["protocolVersion"])
@@ -458,7 +458,7 @@ class MCPManager:
             conn.request("initialize", {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "clientInfo": {"name": "llm-server-controller", "version": "0.2.1"},
+                "clientInfo": {"name": "llm-server-controller", "version": "0.2.2"},
             }, timeout=timeout)
             conn.notify("notifications/initialized", {})
             result = conn.request("tools/list", {}, timeout=timeout)

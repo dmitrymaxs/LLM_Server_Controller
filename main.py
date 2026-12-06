@@ -73,7 +73,7 @@ APP_ICON_PNG_CANDIDATES = [
     "16x16.png",
     "icon48x48.png",
 ]
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.2"
 APP_AUTHOR = "Dmitry Maksimov"
 APP_LICENSE = "MIT"
 PARAM_GRID_COLUMNS = 3
@@ -742,7 +742,7 @@ class _HfDownloadCancelled(Exception):
 class LlamaServerGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("LLM Server Controller v.0.2.1")
+        self.root.title("LLM Server Controller v.0.2.2")
         self.root.geometry("1000x900")
         self.apply_app_icon()
 
