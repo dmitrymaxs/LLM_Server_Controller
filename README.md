@@ -1,7 +1,7 @@
 [Русский](#ru) | [English](#en)
 
 <a id="ru"></a>
-# LLM Server Controller v0.2.1
+# LLM Server Controller v0.2.2
 
 GUI-приложение для запуска и управления локальным LLM (Large Language Model) сервером на базе llama.cpp.
 
@@ -16,6 +16,9 @@ GUI-приложение для запуска и управления лока�
 - **Установка pi-агента** — меню **Файл → Установить pi-агента** (Windows: открывает отдельное окно PowerShell с командой `irm https://pi.dev/install.ps1 | iex`)
 - **Круговой индикатор статуса** — рядом со статусом: зелёный — работает, оранжевый — загружается, синий — остановлен
 - **Настройка параметров** llama-server через 18 категорий групп (контекст, GPU, память, CPU, генерация и т.д.)
+- **Оценка ресурсов до запуска** — примерный расход RAM и VRAM с учётом GGUF-весов, контекста, параллельных запросов, KV-кэша и распределения слоёв; обнаружение NVIDIA и AMD GPU, включая RX 6600, и предупреждение о возможной нехватке памяти
+- **Чат-агент с MCP-инструментами** — отдельные сессии, прикрепление текстовых файлов, скорость генерации в токенах/с, локальные stdio- и удалённые Streamable HTTP-серверы MCP; перед вызовом инструмента запрашивается подтверждение
+- **Профили запуска для каждой модели** — параметры llama-server и дополнительные аргументы сохраняются отдельно и восстанавливаются при выборе модели
 - **Интерфейс на русском / английском**
 - **Логи в реальном времени** — просмотр, копирование, сохранение, очистка
 - **Экспорт/импорт настроек** в JSON-файл
@@ -80,6 +83,20 @@ GUI-приложение для запуска и управления лока�
 - Вкладка **«Локальные»** — список `.gguf`-файлов папки (имя + размер), двойной клик или кнопка **«Использовать»** подставляет путь в поле «Модель», кнопка **«Открыть папку»** показывает файл в проводнике.
 - Вкладка **«HuggingFace»** — поиск моделей по HuggingFace Hub (запрос, сортировка по лайкам / скачиваниям / обновлению, лимит), список GGUF-файлов выбранной модели с размерами, кнопка **«Скачать»** с прогрессом и отменой (при существующем файле — запрос на перезапись, после скачивания — предложение использовать модель как текущую).
 
+### Чат-агент и MCP-инструменты
+
+Панель чата подключается к работающему llama-server. Можно создавать и переименовывать сессии, прикреплять текстовые файлы и видеть скорость генерации в токенах в секунду.
+
+Включите режим **«Агент»**, чтобы модель могла вызывать инструменты подключённых MCP-серверов. Поддерживаются локальный транспорт `stdio` и удалённый **Streamable HTTP**. Перед каждым вызовом инструментов приложение показывает запрос подтверждения. Настройки MCP в приложении хранятся отдельно от настроек встроенного WebUI llama.cpp.
+
+### Профили запуска для моделей
+
+Параметры llama-server и дополнительные аргументы запоминаются для каждой выбранной модели отдельно. При переключении на ранее настроенную модель её профиль восстанавливается автоматически.
+
+### Оценка ресурсов до запуска
+
+При выборе GGUF-файла приложение оценивает примерную потребность в RAM и VRAM с учётом весов модели, размера контекста, числа параллельных запросов, типа KV-кэша и доли слоёв на GPU. Доступная память определяется для NVIDIA и системных GPU через DXGI в Windows (в том числе AMD Radeon RX 6600). Перед запуском приложение предупреждает, если оценка превышает доступную память. Оценка приблизительная: фактическое потребление зависит от сборки llama.cpp и параметров запуска.
+
 ### llama-cli (Файл → llama-cli…)
 
 Отдельное окно запуска llama-cli во встроенном терминале — интерактивный чат с моделью без поднятия сервера.
@@ -129,7 +146,7 @@ GUI-приложение для запуска и управления лока�
 | **CPU** | `--threads-batch`, `--cpu-mask`, `--cpu-range`, `--poll`, `--prio` |
 | **Batch** | `--batch-size`, `--ubatch-size` |
 | **Генерация текста** | `--temp`, `--top-k`, `--top-p`, `--min-p`, `--typical-p`, `--repeat-last-n`, `--seed` и др. |
-| **Draft Model** | Параметры спекулятивного декодирования (`--draft-model`, `--draft-max`) |
+| **Draft Model** | Режимы speculative decoding и MTP (`--spec-type`, включая `draft-mtp`), draft-модель (`--spec-draft-model`), максимум/минимум draft-токенов (`--spec-draft-n-max`, `--spec-draft-n-min`), draft-ubatch (`--spec-draft-n-ubatch`), GPU-слои draft-модели (`--spec-draft-ngl`) |
 | **MoE** | Параметры для моделей Mixture of Experts |
 | **Embeddings / Reranking** | Включение режимов эмбеддингов и reranker |
 | **Сервер** | `--timeout`, `--path`, `--no-webui` |
@@ -220,7 +237,7 @@ curl http://localhost:18080/v1/chat/completions \
 
 ## Структура конфигурации
 
-Настройки сохраняются в JSON-файл `llama_config.json` в каталоге `%APPDATA%\LLM_Server_Controller\` (Windows) или `~/.LLM_Server_Controller/` (Linux). Файл содержит:
+Настройки сохраняются в JSON-файл `llama_config.json` в каталоге `%APPDATA%\LLM_Server_Controller\` (Windows) или `~/LLM_Server_Controller/` (Linux). Файл содержит:
 
 - Путь к серверу и модели
 - Папка моделей (`models_dir`)
@@ -233,7 +250,8 @@ curl http://localhost:18080/v1/chat/completions \
 - Выбранная тема оформления (светлая/тёмная)
 - Видимость встроенного терминала
 - Дополнительные аргументы
-- Все параметры llama-server
+- Все параметры llama-server и профиль запуска каждой модели (`model_profiles`)
+- Сессии чата (`chat_sessions`) и настройки MCP-серверов (`mcp_servers.json`) хранятся отдельно в каталоге приложения пользователя
 
 ## Конфликт путей
 
@@ -248,7 +266,7 @@ curl http://localhost:18080/v1/chat/completions \
 ---
 
 <a id="en"></a>
-# LLM Server Controller v0.2.1
+# LLM Server Controller v0.2.2
 
 GUI application for launching and managing a local LLM (Large Language Model) server based on llama.cpp.
 
@@ -263,6 +281,9 @@ GUI application for launching and managing a local LLM (Large Language Model) se
 - **Pi agent installation** — **File → Install pi agent** menu (Windows: opens a separate PowerShell window with `irm https://pi.dev/install.ps1 | iex`)
 - **Circular status badge** — next to the status: green — working, orange — loading, blue — stopped
 - **Parameter configuration** for llama-server across 18 parameter groups (context, GPU, memory, CPU, generation, etc.)
+- **Pre-launch resource estimate** — approximate RAM and VRAM use based on GGUF weights, context size, parallel requests, KV cache, and GPU layer offload; detects NVIDIA and AMD GPUs, including the RX 6600, and warns when memory may be insufficient
+- **Chat agent with MCP tools** — separate chat sessions, text-file attachments, generation speed in tokens/s, local stdio and remote Streamable HTTP MCP servers; tool calls require user approval
+- **Per-model launch profiles** — llama-server parameters and custom arguments are saved separately and restored when a model is selected
 - **Russian / English interface**
 - **Real-time logs** — view, copy, save, and clear
 - **Export/Import settings** to/from a JSON file
@@ -327,6 +348,20 @@ Launch the application and in the menu **File → Install llama.cpp**, select th
 - **«Local»** tab — list of `.gguf` files in the folder (name + size), double-click or the **«Use»** button puts the path into the «Model» field, **«Open folder»** reveals the file in the file manager.
 - **«HuggingFace»** tab — search models on the HuggingFace Hub (query, sort by likes / downloads / updated, limit), list GGUF files of the selected model with sizes, **«Download»** button with progress and cancel (overwrite prompt for existing files, offer to use the downloaded model as current after download).
 
+### Chat agent and MCP tools
+
+The chat panel connects to a running llama-server. You can create and rename sessions, attach text files, and see generation speed in tokens per second.
+
+Enable **Agent** mode to let the model call tools from connected MCP servers. The app supports local `stdio` and remote **Streamable HTTP** transports. It asks for confirmation before each tool call. MCP settings in the app are stored separately from the built-in llama.cpp WebUI settings.
+
+### Per-model launch profiles
+
+llama-server parameters and custom arguments are saved separately for each selected model. When you switch back to a model with a saved profile, its launch settings are restored automatically.
+
+### Pre-launch resource estimate
+
+When a GGUF model is selected, the app estimates RAM and VRAM use based on model weights, context size, parallel requests, KV-cache type, and the number of layers offloaded to the GPU. Available memory is detected for NVIDIA and Windows GPUs through DXGI, including AMD Radeon RX 6600. Before launch, the app warns if the estimate exceeds available memory. The estimate is approximate; actual use depends on the llama.cpp build and launch parameters.
+
 ### llama-cli (File → llama-cli…)
 
 A separate window to run llama-cli in the built-in terminal — an interactive chat with the model without starting the server.
@@ -376,7 +411,7 @@ llama-server parameters are organized into categories, switchable in the side pa
 | **CPU** | `--threads-batch`, `--cpu-mask`, `--cpu-range`, `--poll`, `--prio` |
 | **Batch** | `--batch-size`, `--ubatch-size` |
 | **Text Generation** | `--temp`, `--top-k`, `--top-p`, `--min-p`, `--typical-p`, `--repeat-last-n`, `--seed`, etc. |
-| **Draft Model** | Speculative decoding parameters (`--draft-model`, `--draft-max`) |
+| **Draft Model** | Speculative decoding and MTP modes (`--spec-type`, including `draft-mtp`), draft model (`--spec-draft-model`), maximum/minimum draft tokens (`--spec-draft-n-max`, `--spec-draft-n-min`), draft ubatch (`--spec-draft-n-ubatch`), and draft-model GPU layers (`--spec-draft-ngl`) |
 | **MoE** | Parameters for Mixture of Experts models |
 | **Embeddings / Reranking** | Enable embedding and reranker modes |
 | **Server** | `--timeout`, `--path`, `--no-webui` |
@@ -467,7 +502,7 @@ curl http://localhost:18080/v1/chat/completions \
 
 ## Configuration Structure
 
-Settings are saved to a JSON file `llama_config.json` in `%APPDATA%\LLM_Server_Controller\` (Windows) or `~/.LLM_Server_Controller/` (Linux). The file contains:
+Settings are saved to a JSON file `llama_config.json` in `%APPDATA%\LLM_Server_Controller\` (Windows) or `~/LLM_Server_Controller/` (Linux). The file contains:
 
 - Server and model paths
 - Models folder (`models_dir`)
@@ -480,7 +515,8 @@ Settings are saved to a JSON file `llama_config.json` in `%APPDATA%\LLM_Server_C
 - Selected UI theme (light/dark)
 - Built-in terminal visibility
 - Custom arguments
-- All llama-server parameters
+- All llama-server parameters and a launch profile for each model (`model_profiles`)
+- Chat sessions (`chat_sessions`) and MCP server settings (`mcp_servers.json`) are stored separately in the user's app data directory
 
 ## Path Conflict Handling
 

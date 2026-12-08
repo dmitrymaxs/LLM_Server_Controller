@@ -61,3 +61,5 @@ icon/*
 /README_en.md
 .github/workflows/*.1 
 .github/workflows/*.bak* 
+llmsc_debug.log
+installer.nsi
